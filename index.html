@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Kakhulu Kakhulu</title>
+<meta name="description" content="Kakhulu Kakhulu — survive 5 minutes as a hazmat worker hunted by a monster in a maze facility, or play as the monster yourself.">
+<link rel="stylesheet" href="css/game.css?v=2">
+<!-- Classic script, not type="module" -- ES modules are blocked over
+     file://, which would break double-clicking this file. Pinned to
+     0.149.0: the last version before three.js deprecated this classic
+     global build (window.THREE). -->
+<script src="https://unpkg.com/three@0.149.0/build/three.min.js"></script>
+</head>
+<body>
+<div id="game-root">
+
+  <div id="hud">
+    <div id="currency-display">0 Currency</div>
+    <div id="match-banner">
+      <div id="match-timer"></div>
+      <div id="match-status"></div>
+      <div id="survivors-left"></div>
+    </div>
+    <div id="interact-hint"></div>
+    <div id="door-hint"></div>
+  </div>
+
+  <div id="fade-overlay"></div>
+  <div id="title-card" hidden></div>
+
+  <div id="blocker">
+    <div class="msg">
+      <h2>Kakhulu Kakhulu</h2>
+      <p>WASD to move, mouse to look, Shift to run, E to interact / close doors.</p>
+      <p id="start-hint">Click to drop in. Esc to pause. (If your browser won't lock the mouse, click-and-drag to look instead.)</p>
+      <p class="hint-small">You wake up in the lobby. Walk up to the Shop to spend currency, or step through a doorway to start a round.</p>
+    </div>
+  </div>
+
+  <div id="shop-modal" hidden>
+    <div class="shop-window">
+      <button id="shop-close" class="shop-close">X</button>
+      <h2>Skin Shop</h2>
+      <div class="shop-tabs">
+        <button id="tab-shop" class="shop-tab active">Shop</button>
+        <button id="tab-wardrobe" class="shop-tab">Wardrobe</button>
+      </div>
+
+      <div id="shop-tab-content" class="shop-content">
+        <div class="roll-section">
+          <h3>Hazmat Skins</h3>
+          <pre id="hazmat-odds" class="odds-text"></pre>
+          <button id="roll-hazmat" class="roll-button hazmat">Roll Hazmat Skin (50)</button>
+          <div id="hazmat-roll-result" class="roll-result"></div>
+        </div>
+        <div class="roll-section">
+          <h3>Monster Skins</h3>
+          <pre id="monster-odds" class="odds-text"></pre>
+          <button id="roll-monster" class="roll-button monster">Roll Monster Skin (50)</button>
+          <div id="monster-roll-result" class="roll-result"></div>
+        </div>
+      </div>
+
+      <div id="wardrobe-tab-content" class="shop-content" hidden>
+        <h3>Hazmat Skins</h3>
+        <div id="hazmat-wardrobe" class="wardrobe-grid"></div>
+        <h3>Monster Skins</h3>
+        <div id="monster-wardrobe" class="wardrobe-grid"></div>
+      </div>
+    </div>
+  </div>
+
+</div>
+<script src="js/game.js?v=5" defer></script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "kakhulu-kakhulu",
+      "runtimeExecutable": "npx",
+      "runtimeArgs": ["http-server", "-p", "8831", "-c-1"],
+      "port": 8831
+    }
+  ]
+}
