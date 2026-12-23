@@ -5,14 +5,25 @@ backend -- open `index.html` (or serve the folder with any static file
 server) and play.
 
 You wake up in a lobby facility. Walk up to the Shop kiosk to spend
-currency on cosmetic skins, or step through one of the two glowing
-doorways to start a round in a freshly generated maze facility:
+currency on cosmetic skins, the Map Console to browse and play saved
+maps, or the Map Editor kiosk to build your own. Each saved map also
+gets its own physical door in the lobby -- step through one to start a
+round on that map.
 
-- **Survivor Mode** -- an AI monster hunts you through the maze. Survive
-  5 minutes to earn 10 currency. Scattered doors throughout the facility
-  can be closed (E) to block the monster for 5 seconds (10 second
-  cooldown after).
-- **Monster Mode** -- you play as the monster, hunting 4 AI survivor
+Entering a map randomly assigns you a role based on the **Lobby Size**
+setting (adjustable in the Map Console): with N simulated players in
+the match, the odds of being the Monster are exactly 1/N (2 players =
+50/50, 4 players = 25% Monster / 75% Survivor, etc). Every other slot
+is filled by an AI bot.
+
+- **Survivor** -- an AI monster hunts you (and any other AI survivor
+  bots) through the maze. Survive 5 minutes to earn 10 currency.
+  Scattered doors throughout the facility can be closed (E) to block
+  the monster for 5 seconds (10 second cooldown after). The monster
+  always chases whichever survivor -- you or a bot -- is nearest by
+  actual path distance; a caught bot is eliminated but doesn't end your
+  round, only getting caught yourself does.
+- **Monster** -- you play as the monster, hunting the other AI survivor
   bots through the maze. Catch all of them before time runs out to earn
   20 currency. Bots flee intelligently and will close doors behind
   themselves if you're close.
@@ -20,9 +31,29 @@ doorways to start a round in a freshly generated maze facility:
 This was originally designed as a Roblox multiplayer game (a real human
 player is picked as the monster each round, everyone else survives or
 bots fill empty slots) and was rebuilt from scratch as single-player
-browser instead. Survivor Mode and Monster Mode are the single-player
-substitute for "sometimes you're the monster" -- both keep the original
-design's two reward amounts meaningful.
+browser instead. The Lobby Size / role-odds system is the single-player
+substitute for "sometimes you're the monster."
+
+## Map Editor
+
+Open the Map Editor from its lobby kiosk. It's a top-down 2D canvas
+editor, independent of the 3D game:
+
+- **Walls / Doors tool** -- click near a cell edge to cycle it
+  `wall -> open -> door -> wall`.
+- **Place Survivor Spawn / Place Monster Spawn / Erase Spawn tools** --
+  click inside a cell to place or remove a spawn point. Multiple spawns
+  of each type are allowed; one is picked at random each round.
+- **Randomize Maze** -- generates a fresh maze (recursive-backtracker)
+  as a starting point to hand-edit further.
+- **Resize** -- change the grid's width/height, preserving any
+  overlapping edges.
+- **Save** -- stores the map to `localStorage`, where it shows up in
+  the lobby's Map Console and gets its own lobby door.
+- **Export JSON / Import JSON** -- download a map as a `.json` file, or
+  load one from disk. The map schema is documented at the top of
+  `js/maplogic.js`.
+- **Load existing map** -- continue editing a previously saved map.
 
 ## Controls
 
@@ -30,8 +61,8 @@ design's two reward amounts meaningful.
 - **Mouse** -- look (the game requests Pointer Lock on click; if your
   browser/context won't grant it, click-and-drag with the mouse works
   as a fallback)
-- **Shift** -- run (Survivor Mode only)
-- **E** -- interact (open the shop, close a nearby door)
+- **Shift** -- run (Survivor role only)
+- **E** -- interact (open the shop/consoles, close a nearby door)
 - **Esc** -- pause / release the mouse
 
 ## Skins
@@ -41,13 +72,13 @@ weighted rarity pool (same odds Roblox version used):
 Usual 30% / Unusual 20% / Interesting 15% / Fascinating 10% /
 Magnificent 5% / Immaculate 2.5%.
 
-- **Hazmat skins** -- tint your own first-person view-model hands in
-  Survivor Mode. You start with the Usual Hazmat skin unlocked.
-- **Monster skins** -- tint your own view-model claws in Monster Mode.
-  Unlocked monster skins (not just the equipped one) are also drawn
-  from at random as the AI monster's appearance when you play Survivor
-  Mode, so collecting more monster skins adds more variety to what
-  hunts you. You start with The Wretch unlocked.
+- **Hazmat skins** -- tint your own first-person view-model hands when
+  playing as a Survivor. You start with the Usual Hazmat skin unlocked.
+- **Monster skins** -- tint your own view-model claws when playing as
+  the Monster. Unlocked monster skins (not just the equipped one) are
+  also drawn from at random as the AI monster's appearance when you
+  play as a Survivor, so collecting more monster skins adds more
+  variety to what hunts you. You start with The Wretch unlocked.
 
 Two seasonal "Christmas" skins exist for each pool (Santa/Elf Hazmat,
 Krampus/Yule Husk) and disappear from the roll pool after January 5,
@@ -60,12 +91,28 @@ Equip owned skins from the Wardrobe tab in the shop.
 Classic (non-module) Three.js, pinned to r149 via a CDN `<script>` tag
 -- no bundler, no `import`, so the page works even opened directly via
 `file://`. All textures are generated procedurally on a `<canvas>` at
-load time; there are no external image/model assets. Currency and
-unlocked/equipped skins persist in `localStorage`.
+load time; there are no external image/model assets. Shadow mapping,
+ACES filmic tone mapping, and higher-resolution procedural textures are
+enabled for fidelity. Currency, unlocked/equipped skins, the Lobby Size
+setting, and all saved maps persist in `localStorage`.
 
-The facility is a fresh recursive-backtracker maze generated every
-round. The AI monster in Survivor Mode re-paths toward the player via
-BFS every half second (treating a currently-closed door as a blocked
-edge); AI survivor bots in Monster Mode flee using a BFS distance field
-flood-filled from the monster's (the player's) position, greedily
-stepping toward whichever open neighbor cell is farthest from it.
+Maps are authored once (by hand in the Map Editor, or generated via its
+Randomize Maze button) and replayed as-is -- the facility is no longer
+regenerated fresh every round. A map is a grid of per-edge
+wall/open/door states (see `js/maplogic.js`), built into 3D geometry
+and a pathfinding adjacency graph by `js/game.js`'s `buildFacility`.
+
+- `js/maplogic.js` -- pure, DOM/THREE-independent map data model,
+  BFS pathfinding, role-odds math, and `localStorage` map CRUD. Has no
+  dependency on the 3D game and is unit-tested directly in the browser
+  via `tests.html` (open it and check for the PASS/FAIL summary --
+  there's no Node.js-based test runner in this project).
+- `js/editor.js` -- the 2D map editor UI (plain `<canvas>` + DOM
+  toolbar), depends only on `js/maplogic.js`.
+- `js/game.js` -- the 3D game itself. The AI monster re-paths every
+  half second via BFS toward whichever survivor (the player or a bot)
+  is nearest by actual path length, treating a currently-closed door as
+  a blocked edge. AI survivor bots flee using a BFS distance field
+  flood-filled from whatever they're fleeing (the monster's cell when
+  you're a Survivor, your own cell when you're the Monster), greedily
+  stepping toward whichever open neighbor cell is farthest from it.

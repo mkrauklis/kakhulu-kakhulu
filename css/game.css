@@ -4,6 +4,13 @@
    overlay for the Pointer Lock entry point. */
 
 * { box-sizing: border-box; }
+/* A later rule giving an element its own `display` (flex, block, ...) by
+   ID/class beats the UA stylesheet's `[hidden]{display:none}` on
+   specificity alone, regardless of source order -- this bit us three
+   times already (shop modal, title card, editor screen). One blanket
+   override here is cheaper than remembering a per-element `[hidden]`
+   guard every time a new overlay is added. */
+[hidden] { display: none !important; }
 html, body {
   height: 100%;
   margin: 0;
@@ -83,7 +90,6 @@ canvas.game-canvas {
 }
 #fade-overlay.show { opacity: 1; }
 
-#title-card[hidden] { display: none; }
 #title-card {
   position: absolute;
   z-index: 16;
@@ -126,8 +132,7 @@ canvas.game-canvas {
 
 /* ---------------- shop / wardrobe modal ---------------- */
 
-#shop-modal[hidden] { display: none; }
-#shop-modal {
+#shop-modal, #map-console-modal {
   position: absolute;
   inset: 0;
   z-index: 25;
@@ -195,3 +200,62 @@ canvas.game-canvas {
   display: inline-block; width: 14px; height: 14px; border-radius: 3px; margin-right: 0.5rem;
   vertical-align: middle;
 }
+
+/* ---------------- map console ---------------- */
+
+.lobby-size-row {
+  display: flex; align-items: center; gap: 0.5rem; margin-bottom: 1rem;
+  font-size: 0.85rem; color: #cdcdd2;
+}
+.lobby-size-btn {
+  background: #4f4f58; color: #fff; border: none; width: 26px; height: 26px;
+  border-radius: 5px; font-weight: 700; cursor: pointer;
+}
+#lobby-size-value { font-weight: 700; color: #f0ece0; min-width: 1.2em; text-align: center; }
+
+.map-list { display: flex; flex-direction: column; gap: 0.5rem; }
+.map-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 0.6rem;
+  padding: 0.6rem 0.9rem; border-radius: 6px; background: #2d2d33;
+}
+.map-row-name { font-weight: 700; flex: 1; }
+.map-row-meta { font-size: 0.78rem; color: #9b9ba3; }
+.map-row button {
+  border: none; border-radius: 5px; padding: 0.4rem 0.8rem; font-weight: 700; cursor: pointer;
+}
+.map-row .map-play-btn { background: #3c6ec8; color: #fff; }
+.map-row .map-delete-btn { background: #8a2626; color: #fff; }
+.map-empty-note { color: #9b9ba3; font-size: 0.9rem; }
+
+/* ---------------- map editor (full-screen 2D canvas overlay) ---------------- */
+
+#editor-screen {
+  position: fixed; inset: 0; z-index: 40;
+  background: #15151a; color: #f0ece0;
+  display: flex; flex-direction: column;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+.editor-toolbar {
+  padding: 0.8rem 1rem; background: #1d1d23; border-bottom: 1px solid #333;
+  display: flex; flex-direction: column; gap: 0.5rem;
+}
+.editor-toolbar-row { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+.editor-toolbar-row label { font-size: 0.85rem; color: #cdcdd2; display: flex; align-items: center; gap: 0.3rem; }
+.editor-toolbar-row input[type="text"] { width: 12rem; }
+.editor-toolbar-row input[type="number"] { width: 4rem; }
+.editor-toolbar-row input, .editor-toolbar-row select {
+  background: #2d2d33; color: #f0ece0; border: 1px solid #44444c; border-radius: 4px; padding: 0.3rem 0.4rem;
+}
+.editor-toolbar-row button, .ed-tool {
+  background: #4f4f58; color: #fff; border: none; padding: 0.4rem 0.8rem;
+  border-radius: 5px; font-weight: 700; cursor: pointer; font-size: 0.85rem;
+}
+.ed-tool.active { background: #3c6ec8; }
+#ed-delete { background: #8a2626; }
+#ed-save { background: #2d6b44; }
+.ed-messages { font-size: 0.82rem; min-height: 1.2em; }
+.editor-canvas-wrap {
+  flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center;
+  padding: 1.5rem;
+}
+#editor-canvas { background: #0e0e12; border: 1px solid #333; cursor: pointer; }

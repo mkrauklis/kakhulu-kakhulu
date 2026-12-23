@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Kakhulu Kakhulu -- unit tests</title>
+<style>
+  body { font-family: monospace; background: #111; color: #ddd; padding: 1.5rem; }
+  .pass { color: #6fdc6f; }
+  .fail { color: #ff6b6b; font-weight: bold; }
+  #summary { font-size: 1.2rem; margin-bottom: 1rem; }
+  div.line { white-space: pre-wrap; }
+</style>
+</head>
+<body>
+<h1>maplogic.js unit tests</h1>
+<div id="summary">Running...</div>
+<div id="results"></div>
+
+<script src="js/maplogic.js"></script>
+<script>
+const K = window.KKMapLogic;
+let passed = 0, failed = 0;
+const results = document.getElementById('results');
+
+function log(ok, name, detail) {
+  const div = document.createElement('div');
+  div.className = 'line ' + (ok ? 'pass' : 'fail');
+  div.textContent = (ok ? 'PASS  ' : 'FAIL  ') + name + (detail ? '  -- ' + detail : '');
+  results.appendChild(div);
+  if (ok) passed++; else failed++;
+}
+
+function test(name, fn) {
+  try {
+    fn();
+    log(true, name);
+  } catch (e) {
+    log(false, name, e.message);
+  }
+}
+
+function assert(cond, msg) {
+  if (!cond) throw new Error(msg || 'assertion failed');
+}
+function assertEqual(a, b, msg) {
+  if (a !== b) throw new Error((msg || 'expected equal') + ` (got ${JSON.stringify(a)}, expected ${JSON.stringify(b)})`);
+}
+
+// --- createEmptyMap ---
+test('createEmptyMap produces correctly sized, all-wall edge grids', () => {
+  const m = K.createEmptyMap(5, 4, 'Test');
+  assertEqual(m.width, 5);
+  assertEqual(m.height, 4);
+  assertEqual(m.vEdges.length, 6); // width+1
+  assertEqual(m.vEdges[0].length, 4); // height
+  assertEqual(m.hEdges.length, 5); // width
+  assertEqual(m.hEdges[0].length, 5); // height+1
+  for (let x = 0; x <= 5; x++) for (let y = 0; y < 4; y++) assertEqual(m.vEdges[x][y], 'wall');
+  for (let x = 0; x < 5; x++) for (let y = 0; y <= 4; y++) assertEqual(m.hEdges[x][y], 'wall');
+});
+
+test('createEmptyMap clamps size to [MIN_SIZE, MAX_SIZE]', () => {
+  const small = K.createEmptyMap(0, 1, 'x');
+  assert(small.width >= K.MIN_SIZE && small.height >= K.MIN_SIZE, 'should clamp up');
+  const big = K.createEmptyMap(999, 999, 'x');
+  assert(big.width <= K.MAX_SIZE && big.height <= K.MAX_SIZE, 'should clamp down');
+});
+
+// --- edges ---
+test('internal edges can be set and cycled; boundary edges cannot', () => {
+  const m = K.createEmptyMap(3, 3, 'x');
+  assert(K.isInternalVEdge(m, 1, 0), 'x=1 should be internal for width=3');
+  assert(!K.isInternalVEdge(m, 0, 0), 'x=0 is the left boundary');
+  assert(!K.isInternalVEdge(m, 3, 0), 'x=width is the right boundary');
+
+  const next1 = K.cycleEdge(m, 'v', 1, 0);
+  assertEqual(next1, 'open');
+  const next2 = K.cycleEdge(m, 'v', 1, 0);
+  assertEqual(next2, 'door');
+  const next3 = K.cycleEdge(m, 'v', 1, 0);
+  assertEqual(next3, 'wall');
+
+  const before = K.getEdge(m, 'v', 0, 0);
+  K.setEdge(m, 'v', 0, 0, 'open'); // boundary -- should be rejected
+  assertEqual(K.getEdge(m, 'v', 0, 0), before, 'boundary edge must stay a wall');
+});
+
+// --- spawns ---
+test('toggleSpawn adds then removes a spawn at the same cell', () => {
+  const m = K.createEmptyMap(3, 3, 'x');
+  assertEqual(m.survivorSpawns.length, 0);
+  K.toggleSpawn(m, 'survivor', 1, 1);
+  assertEqual(m.survivorSpawns.length, 1);
+  K.toggleSpawn(m, 'survivor', 1, 1);
+  assertEqual(m.survivorSpawns.length, 0);
+});
+
+test('removeAnySpawnAt clears both spawn types at a cell', () => {
+  const m = K.createEmptyMap(3, 3, 'x');
+  K.toggleSpawn(m, 'survivor', 2, 2);
+  K.toggleSpawn(m, 'monster', 2, 2);
+  K.removeAnySpawnAt(m, 2, 2);
+  assertEqual(m.survivorSpawns.length, 0);
+  assertEqual(m.monsterSpawns.length, 0);
+});
+
+// --- resize ---
+test('resizeMap preserves overlapping edges and drops out-of-bounds spawns', () => {
+  const m = K.createEmptyMap(4, 4, 'x');
+  K.setEdge(m, 'v', 1, 0, 'open');
+  K.toggleSpawn(m, 'survivor', 0, 0);
+  K.toggleSpawn(m, 'survivor', 3, 3);
+  const resized = K.resizeMap(m, 2, 2);
+  assertEqual(resized.width, 2);
+  assertEqual(K.getEdge(resized, 'v', 1, 0), 'open', 'overlapping edge should survive the resize');
+  assertEqual(resized.survivorSpawns.length, 1, 'the out-of-bounds spawn should be dropped');
+  assertEqual(resized.survivorSpawns[0].x, 0);
+});
+
+// --- randomizeMaze + connectivity ---
+test('randomizeMaze with a seeded rng is deterministic and fully connects the grid', () => {
+  function mulberry32(seed) {
+    return function () {
+      seed |= 0; seed = (seed + 0x6D2B79F5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  const m1 = K.createEmptyMap(5, 5, 'a');
+  K.randomizeMaze(m1, mulberry32(42));
+  const m2 = K.createEmptyMap(5, 5, 'b');
+  K.randomizeMaze(m2, mulberry32(42));
+  assertEqual(JSON.stringify(m1.vEdges), JSON.stringify(m2.vEdges), 'same seed should produce the same maze');
+
+  const adjacency = K.buildAdjacency(m1);
+  const path = K.bfsPath(adjacency, { x: 0, y: 0 }, { x: 4, y: 4 });
+  assert(path !== null, 'a freshly randomized maze must fully connect every cell');
+});
+
+// --- buildAdjacency / bfsPath / bfsDistanceField ---
+test('buildAdjacency only connects cells across non-wall edges', () => {
+  const m = K.createEmptyMap(3, 1, 'x'); // a 3x1 row
+  K.setEdge(m, 'v', 1, 0, 'open'); // connect (0,0)-(1,0)
+  // leave vEdges[2][0] as 'wall' -- (1,0) and (2,0) stay disconnected
+  const adjacency = K.buildAdjacency(m);
+  const path = K.bfsPath(adjacency, { x: 0, y: 0 }, { x: 2, y: 0 });
+  assertEqual(path, null, 'cell (2,0) should be unreachable while that edge is a wall');
+
+  K.setEdge(m, 'v', 2, 0, 'open');
+  const adjacency2 = K.buildAdjacency(m);
+  const path2 = K.bfsPath(adjacency2, { x: 0, y: 0 }, { x: 2, y: 0 });
+  assert(path2 !== null && path2.length === 2, 'should now reach (2,0) in exactly 2 steps');
+});
+
+test('bfsPath treats a door edge as blocked only when the caller says so', () => {
+  const m = K.createEmptyMap(2, 1, 'x');
+  K.setEdge(m, 'v', 1, 0, 'door');
+  const adjacency = K.buildAdjacency(m);
+  const openPath = K.bfsPath(adjacency, { x: 0, y: 0 }, { x: 1, y: 0 });
+  assert(openPath !== null, 'a door counts as passable with no blocking predicate');
+
+  const blockedPath = K.bfsPath(adjacency, { x: 0, y: 0 }, { x: 1, y: 0 }, (n) => n.edgeType === 'door');
+  assertEqual(blockedPath, null, 'a door should block when the predicate says it is closed');
+});
+
+test('bfsDistanceField gives increasing distances away from the start', () => {
+  const m = K.createEmptyMap(3, 1, 'x');
+  K.setEdge(m, 'v', 1, 0, 'open');
+  K.setEdge(m, 'v', 2, 0, 'open');
+  const adjacency = K.buildAdjacency(m);
+  const field = K.bfsDistanceField(adjacency, { x: 0, y: 0 });
+  assertEqual(field.get('0,0'), 0);
+  assertEqual(field.get('1,0'), 1);
+  assertEqual(field.get('2,0'), 2);
+});
+
+// --- validateMap ---
+test('validateMap flags missing spawns', () => {
+  const m = K.createEmptyMap(3, 3, 'x');
+  const result = K.validateMap(m);
+  assert(!result.valid, 'a map with no spawns should be invalid');
+  assertEqual(result.errors.length, 2);
+});
+
+test('validateMap warns (but does not invalidate) an unreachable monster spawn', () => {
+  const m = K.createEmptyMap(2, 1, 'x'); // vEdges[1][0] stays 'wall' -- disconnected
+  K.toggleSpawn(m, 'survivor', 0, 0);
+  K.toggleSpawn(m, 'monster', 1, 0);
+  const result = K.validateMap(m);
+  assert(result.valid, 'missing connectivity is a warning, not a hard error');
+  assertEqual(result.warnings.length, 1);
+});
+
+// --- serialize / deserialize round-trip ---
+test('serializeMap -> deserializeMap round-trips a map exactly', () => {
+  const m = K.createEmptyMap(4, 3, 'Round Trip');
+  K.setEdge(m, 'v', 1, 0, 'door');
+  K.toggleSpawn(m, 'survivor', 0, 0);
+  K.toggleSpawn(m, 'monster', 3, 2);
+  const json = K.serializeMap(m);
+  const restored = K.deserializeMap(json);
+  assertEqual(JSON.stringify(restored), JSON.stringify(m));
+});
+
+test('deserializeMap rejects garbage JSON', () => {
+  let threw = false;
+  try { K.deserializeMap('{"not":"a map"}'); } catch (e) { threw = true; }
+  assert(threw, 'should throw when vEdges/hEdges are missing');
+});
+
+// --- storage (fake localStorage) ---
+function makeFakeStorage() {
+  const store = {};
+  return {
+    getItem: (k) => (k in store ? store[k] : null),
+    setItem: (k, v) => { store[k] = String(v); },
+    removeItem: (k) => { delete store[k]; },
+  };
+}
+
+test('saveMap/listMaps/getMap/deleteMap round-trip through a fake storage', () => {
+  const storage = makeFakeStorage();
+  assertEqual(K.listMaps(storage).length, 0);
+  const m = K.createEmptyMap(3, 3, 'Stored');
+  K.saveMap(storage, m);
+  assertEqual(K.listMaps(storage).length, 1);
+  const fetched = K.getMap(storage, m.id);
+  assertEqual(fetched.name, 'Stored');
+  K.deleteMap(storage, m.id);
+  assertEqual(K.listMaps(storage).length, 0);
+  assertEqual(K.getMap(storage, m.id), null);
+});
+
+// --- role odds ---
+test('monsterProbability is exactly 1/lobbySize for the documented examples', () => {
+  assertEqual(K.monsterProbability(2), 0.5);
+  assertEqual(K.monsterProbability(4), 0.25);
+  assertEqual(K.monsterProbability(1), 1);
+  assertEqual(K.monsterProbability(10), 0.1);
+});
+
+test('pickRole respects an injected rng deterministically at the boundary', () => {
+  // lobbySize=4 -> threshold 0.25. rng just below -> monster, just above -> survivor.
+  assertEqual(K.pickRole(4, () => 0.24), 'monster');
+  assertEqual(K.pickRole(4, () => 0.26), 'survivor');
+});
+
+test('survivorBotCount matches the documented examples (2p 50/50, 4p 25/75)', () => {
+  // 2 players, you are the survivor: 1 monster (AI) + you -- 0 other bots.
+  assertEqual(K.survivorBotCount(2, true), 0);
+  // 2 players, you are the monster: the other player is a survivor bot.
+  assertEqual(K.survivorBotCount(2, false), 1);
+  // 4 players, you are the survivor: 1 monster (AI) + you + 2 other survivor bots.
+  assertEqual(K.survivorBotCount(4, true), 2);
+  // 4 players, you are the monster: the other 3 players are survivor bots.
+  assertEqual(K.survivorBotCount(4, false), 3);
+});
+
+test('pickRole over many trials lands close to the expected 1/lobbySize rate', () => {
+  const lobbySize = 4;
+  const trials = 20000;
+  let monsterCount = 0;
+  for (let i = 0; i < trials; i++) {
+    if (K.pickRole(lobbySize, Math.random) === 'monster') monsterCount++;
+  }
+  const rate = monsterCount / trials;
+  assert(Math.abs(rate - 0.25) < 0.02, `observed monster rate ${rate} should be close to 0.25`);
+});
+
+// --- summary ---
+const summary = document.getElementById('summary');
+summary.textContent = `${passed} passed, ${failed} failed`;
+summary.className = failed === 0 ? 'pass' : 'fail';
+window.__TEST_RESULTS__ = { passed, failed };
+</script>
+</body>
+</html>

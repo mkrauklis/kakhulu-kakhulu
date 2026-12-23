@@ -6,13 +6,21 @@
  * Originally scoped as a Roblox multiplayer game (a real human monster,
  * real survivor players), then redirected to a single-player browser
  * build. There's no backend/matchmaking here, so "every round a monster
- * is chosen" becomes a mode choice instead: play as the Survivor (an AI
- * monster hunts you) or as the Monster (AI survivor bots flee you) --
- * that's what keeps both of the original reward amounts (10 for a
- * survivor win, 20 for a monster win) meaningful in single player.
+ * is chosen" is modeled as a per-round role roll against a configurable
+ * "Lobby Size" (how many simulated players are in this match): odds of
+ * being the Monster are exactly 1/lobbySize, and every other slot is
+ * filled by an AI survivor bot -- see js/maplogic.js's pickRole /
+ * survivorBotCount for the pure, unit-tested version of this math.
+ *
+ * Maps are no longer regenerated fresh every round -- they're authored
+ * in the Map Editor (js/editor.js), saved as JSON via js/maplogic.js's
+ * map data model, and loaded by name through a lobby door. See
+ * js/maplogic.js for the edge-grid map schema this file consumes.
  */
 
 function boot() {
+
+const K = window.KKMapLogic;
 
 const scene = new THREE.Scene();
 scene.background = makeSkyGradientTexture('#05060a', '#14151c');
@@ -26,6 +34,10 @@ scene.add(camera); // so attached view-model hands (camera.add(...)) actually re
 
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
 document.getElementById('game-root').appendChild(renderer.domElement);
 renderer.domElement.classList.add('game-canvas');
 function resizeRenderer() {
@@ -39,7 +51,17 @@ window.addEventListener('resize', resizeRenderer);
 scene.add(new THREE.AmbientLight(0x3a3a48, 0.55));
 const sun = new THREE.DirectionalLight(0xccd6ff, 0.55);
 sun.position.set(12, 30, 10);
+sun.castShadow = true;
+sun.shadow.mapSize.set(1024, 1024);
+sun.shadow.camera.left = -20; sun.shadow.camera.right = 20;
+sun.shadow.camera.top = 20; sun.shadow.camera.bottom = -20;
+sun.shadow.camera.near = 1; sun.shadow.camera.far = 60;
 scene.add(sun);
+
+function enableShadows(obj) {
+  obj.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  return obj;
+}
 
 function makeSkyGradientTexture(topHex, bottomHex) {
   const w = 8, h = 256;
@@ -64,7 +86,7 @@ function distanceXZ(a, b) {
 
 function makeMottledTexture(baseHex, opts) {
   opts = opts || {};
-  const size = opts.size || 256;
+  const size = opts.size || 384;
   const canvas = document.createElement('canvas');
   canvas.width = size; canvas.height = size;
   const ctx = canvas.getContext('2d');
@@ -94,7 +116,7 @@ function makeMottledTexture(baseHex, opts) {
 }
 
 function makeFloorTexture(baseHex, tilesPerTexture) {
-  const size = 256;
+  const size = 384;
   const canvas = document.createElement('canvas');
   canvas.width = size; canvas.height = size;
   const ctx = canvas.getContext('2d');
@@ -160,6 +182,7 @@ function loadSave() {
   data.ownedMonsterSkins = data.ownedMonsterSkins || {};
   data.ownedMonsterSkins.wretch = true;
   data.equippedMonsterSkin = data.equippedMonsterSkin || 'wretch';
+  data.lobbySize = Math.max(2, Math.min(10, data.lobbySize || 4));
   return data;
 }
 function saveGame() {
@@ -334,6 +357,93 @@ document.getElementById('roll-monster').addEventListener('click', () => {
   refreshShopUI();
 });
 
+/* ================= map console + lobby-size UI (plain DOM) ================= */
+
+const mapConsoleModal = document.getElementById('map-console-modal');
+const mapConsoleList = document.getElementById('map-console-list');
+const lobbySizeValueEl = document.getElementById('lobby-size-value');
+const lobbySizeOddsEl = document.getElementById('lobby-size-odds');
+const editorScreenEl = document.getElementById('editor-screen');
+
+function refreshLobbySizeUI() {
+  lobbySizeValueEl.textContent = save.lobbySize;
+  const pct = (K.monsterProbability(save.lobbySize) * 100).toFixed(1);
+  lobbySizeOddsEl.textContent = pct + '% chance of being the Monster';
+}
+document.getElementById('lobby-size-minus').addEventListener('click', () => {
+  save.lobbySize = Math.max(2, save.lobbySize - 1);
+  saveGame();
+  refreshLobbySizeUI();
+});
+document.getElementById('lobby-size-plus').addEventListener('click', () => {
+  save.lobbySize = Math.min(10, save.lobbySize + 1);
+  saveGame();
+  refreshLobbySizeUI();
+});
+
+function refreshMapConsoleList() {
+  mapConsoleList.innerHTML = '';
+  const maps = K.listMaps(window.localStorage);
+  if (maps.length === 0) {
+    const note = document.createElement('div');
+    note.className = 'map-empty-note';
+    note.textContent = 'No maps yet -- visit the Map Editor to build one.';
+    mapConsoleList.appendChild(note);
+    return;
+  }
+  for (const m of maps) {
+    const row = document.createElement('div');
+    row.className = 'map-row';
+    const name = document.createElement('div');
+    name.className = 'map-row-name';
+    name.textContent = m.name;
+    row.appendChild(name);
+    const meta = document.createElement('div');
+    meta.className = 'map-row-meta';
+    meta.textContent = m.width + 'x' + m.height;
+    row.appendChild(meta);
+    const playBtn = document.createElement('button');
+    playBtn.className = 'map-play-btn';
+    playBtn.textContent = 'Play';
+    playBtn.addEventListener('click', () => { closeMapConsole(); enterMap(m); });
+    row.appendChild(playBtn);
+    const deleteBtn = document.createElement('button');
+    deleteBtn.className = 'map-delete-btn';
+    deleteBtn.textContent = 'Delete';
+    deleteBtn.addEventListener('click', () => {
+      if (!window.confirm('Delete "' + m.name + '" permanently?')) return;
+      K.deleteMap(window.localStorage, m.id);
+      refreshMapConsoleList();
+      buildLobby();
+    });
+    row.appendChild(deleteBtn);
+    mapConsoleList.appendChild(row);
+  }
+}
+function openMapConsole() {
+  controlsLocked = true;
+  document.exitPointerLock();
+  mapConsoleModal.hidden = false;
+  refreshLobbySizeUI();
+  refreshMapConsoleList();
+}
+function closeMapConsole() {
+  mapConsoleModal.hidden = true;
+  controlsLocked = false;
+  if (gameStarted) renderer.domElement.requestPointerLock();
+}
+document.getElementById('map-console-close').addEventListener('click', closeMapConsole);
+
+function openMapEditor(mapId) {
+  controlsLocked = true;
+  document.exitPointerLock();
+  window.KKEditor.open(mapId, () => {
+    controlsLocked = false;
+    if (gameStarted) renderer.domElement.requestPointerLock();
+    buildLobby(); // the map list may have changed (saved/deleted) -- rebuild doors + console
+  });
+}
+
 /* ================= first-person view-model hands ================= */
 
 let viewModelGroup;
@@ -401,7 +511,7 @@ function buildMonsterMesh(skinDef) {
     mouth.position.set(0, head.position.y - 0.12, -0.18 * headScale);
     group.add(mouth);
   }
-  return group;
+  return enableShadows(group);
 }
 
 function buildHazmatBotMesh() {
@@ -416,7 +526,68 @@ function buildHazmatBotMesh() {
   const visor = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.15, 0.08), new THREE.MeshStandardMaterial({ color: 0x15151a, transparent: true, opacity: 0.85 }));
   visor.position.set(0, 1.56, -0.19);
   group.add(visor);
-  return group;
+  return enableShadows(group);
+}
+
+/* ================= composed door model (facility + lobby doors) ================= */
+// Replaces the old single hazard-striped box with a framed, windowed,
+// riveted door -- reused for both the facility's closable corridor
+// doors (hazard-stripe panel) and the lobby's per-map entry doors (an
+// emissive colored glow panel instead, same "portal" look as before).
+function buildComposedDoor(orientation, spanLength, height, panelMaterial, withWindow) {
+  const thickness = WALL_THICKNESS;
+  const group = new THREE.Group();
+
+  // Local convention: thin axis is X (depth through the wall), long axis
+  // is Z (spanLength) -- built as if orientation is 'vertical', then the
+  // whole group is rotated 90 degrees around Y at the end for
+  // 'horizontal' doors. Frame and panel are NOT concentric -- the panel
+  // is offset outward so it visibly pokes out past the frame's front
+  // face instead of being hidden entirely inside it.
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0x2c2a26, roughness: 0.45, metalness: 0.65 });
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(thickness, height, spanLength + 0.14), frameMat);
+  group.add(frame);
+
+  // The panel is centered on the frame but made THICKER than it, so it
+  // pokes out past both faces symmetrically -- visible head-on from
+  // either direction the player approaches, regardless of which way
+  // local +X ends up facing in world space once the group is placed.
+  const panelDepth = thickness * 1.3;
+  const panelFrontX = panelDepth / 2;
+  const panel = new THREE.Mesh(
+    new THREE.BoxGeometry(panelDepth, height - 0.3, Math.max(spanLength - 0.3, 0.1)),
+    panelMaterial
+  );
+  group.add(panel);
+
+  if (withWindow) {
+    const windowMat = new THREE.MeshStandardMaterial({ color: 0x0a0d10, roughness: 0.25, metalness: 0.2, transparent: true, opacity: 0.88 });
+    const winLong = Math.min(spanLength * 0.35, 1.2);
+    const win = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.5, winLong), windowMat);
+    win.position.set(panelFrontX + 0.02, height * 0.15, 0);
+    group.add(win);
+  }
+
+  const rivetMat = new THREE.MeshStandardMaterial({ color: 0x15140f, roughness: 0.3, metalness: 0.8 });
+  const rivetYs = [height / 2 - 0.2, -height / 2 + 0.2];
+  const rivetLongOffsets = [spanLength / 2 - 0.25, -(spanLength / 2 - 0.25)];
+  for (const ry of rivetYs) {
+    for (const rl of rivetLongOffsets) {
+      const rivet = new THREE.Mesh(new THREE.SphereGeometry(0.035, 6, 6), rivetMat);
+      rivet.position.set(panelFrontX + 0.02, ry, rl);
+      group.add(rivet);
+    }
+  }
+
+  const handleMat = new THREE.MeshStandardMaterial({ color: 0x8a8578, roughness: 0.3, metalness: 0.85 });
+  const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, 0.34, 8), handleMat);
+  handle.rotation.z = Math.PI / 2;
+  handle.position.set(panelFrontX + 0.02, 0, spanLength / 2 - 0.3);
+  group.add(handle);
+
+  if (orientation === 'horizontal') group.rotation.y = Math.PI / 2;
+
+  return enableShadows(group);
 }
 
 /* ================= real-time wall mirror (lobby) ================= */
@@ -547,7 +718,7 @@ function startGame() {
 blocker.addEventListener('click', startGame);
 document.addEventListener('pointerlockchange', () => {
   if (isLocked()) blocker.style.display = 'none';
-  else if (gameStarted && !controlsLocked && shopModal.hidden) blocker.style.display = 'flex';
+  else if (gameStarted && !controlsLocked && shopModal.hidden && mapConsoleModal.hidden && editorScreenEl.hidden) blocker.style.display = 'flex';
 });
 
 document.addEventListener('keydown', (e) => {
@@ -574,19 +745,48 @@ document.addEventListener('keyup', (e) => {
 
 const LOBBY_SIZE = { x: 30, z: 18 };
 const WALL_HEIGHT = 4.2;
+const MAP_DOOR_COLORS = [0x2a9fd6, 0xaa2a2a, 0x3cc85a, 0xc8aa2a, 0x9a3cc8, 0xc86e2a, 0x2ac8a0, 0xc82a6e];
 let interactables = [];
+let lobbyGroup = null;
 
 function lobbySpawnPoint() { return new THREE.Vector3(0, EYE_H, 2); }
 
+function ensureStarterMap() {
+  if (K.listMaps(window.localStorage).length === 0) {
+    const starter = K.createEmptyMap(5, 5, 'Starter Facility');
+    K.randomizeMaze(starter, Math.random);
+    K.saveMap(window.localStorage, starter);
+  }
+}
+
+function buildMapEntryDoor(x, z, color, hint, onInteract) {
+  const spanLength = 2.6, height = 3.2;
+  const panelMat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.65, roughness: 0.4, metalness: 0.2 });
+  // 'vertical' orientation (thin in X, wide in Z) -- these doors stand
+  // facing east/west along the lobby's east wall, same as the old
+  // portals' panel-facing-down-the-room-X-axis orientation.
+  const doorGroup = buildComposedDoor('vertical', spanLength, height, panelMat, false);
+  doorGroup.position.set(x, height / 2, z);
+  lobbyGroup.add(doorGroup);
+  const light = new THREE.PointLight(color, 1.2, 7);
+  light.position.set(x, height / 2, z + 1.2);
+  lobbyGroup.add(light);
+  interactables.push({ position: new THREE.Vector3(x, height / 2, z), radius: 3.2, hint, onInteract });
+}
+
 function buildLobby() {
-  const lobbyGroup = new THREE.Group();
+  if (lobbyGroup) scene.remove(lobbyGroup);
+  lobbyGroup = new THREE.Group();
   scene.add(lobbyGroup);
+  lobbyColliders = [];
+  interactables = [];
 
   const lobbyFloorTex = makeFloorTexture('#4c4c50', 4);
   lobbyFloorTex.repeat.set(LOBBY_SIZE.x / 4, LOBBY_SIZE.z / 4);
   const floorMat = new THREE.MeshStandardMaterial({ map: lobbyFloorTex, roughness: 0.95 });
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(LOBBY_SIZE.x, LOBBY_SIZE.z), floorMat);
   floor.rotation.x = -Math.PI / 2;
+  floor.receiveShadow = true;
   lobbyGroup.add(floor);
 
   const lobbyCeilingTex = makeMottledTexture('#201f22', { speckles: 1600, streaks: 18 });
@@ -603,6 +803,7 @@ function buildLobby() {
   function wall(cx, cz, sizeX, sizeZ) {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(sizeX, WALL_HEIGHT * 1.4, sizeZ), wallMat);
     mesh.position.set(cx, (WALL_HEIGHT * 1.4) / 2, cz);
+    mesh.castShadow = true; mesh.receiveShadow = true;
     lobbyGroup.add(mesh);
     const baseboard = new THREE.Mesh(new THREE.BoxGeometry(sizeX + 0.04, 0.3, sizeZ + 0.04), lobbyBaseboardMat);
     baseboard.position.set(cx, 0.15, cz);
@@ -624,6 +825,7 @@ function buildLobby() {
     } while (Math.hypot(x, z) < 4);
     const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 1.4, 14), barrelMat);
     barrel.position.set(x, 0.7, z);
+    barrel.castShadow = true; barrel.receiveShadow = true;
     lobbyGroup.add(barrel);
   }
 
@@ -636,42 +838,53 @@ function buildLobby() {
 
   // Shop kiosk.
   const kiosk = new THREE.Mesh(new THREE.BoxGeometry(2, 2.2, 2), new THREE.MeshStandardMaterial({ color: 0x326e5a, roughness: 0.5, metalness: 0.4 }));
-  kiosk.position.set(-LOBBY_SIZE.x / 2 + 3, 1.1, 0);
+  kiosk.position.set(-LOBBY_SIZE.x / 2 + 3, 1.1, -6);
+  kiosk.castShadow = true; kiosk.receiveShadow = true;
   lobbyGroup.add(kiosk);
   interactables.push({ position: kiosk.position.clone(), radius: 3.2, hint: 'Press E to open the Shop', onInteract: openShopModal });
 
-  // Mode portals.
-  function buildPortal(x, z, color, hint, onInteract) {
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(2.4, 3.2, 0.3), new THREE.MeshStandardMaterial({ color: 0x2a2a2e, roughness: 0.6 }));
-    frame.position.set(x, 1.6, z);
-    lobbyGroup.add(frame);
-    const panel = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 2.6), new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.6, roughness: 0.4 }));
-    panel.position.set(x, 1.6, z + 0.2);
-    lobbyGroup.add(panel);
-    const light = new THREE.PointLight(color, 1.2, 7);
-    light.position.set(x, 1.6, z + 1.2);
-    lobbyGroup.add(light);
-    interactables.push({ position: new THREE.Vector3(x, 1.6, z), radius: 3.2, hint, onInteract });
+  // Map Console kiosk.
+  const mapKiosk = new THREE.Mesh(new THREE.BoxGeometry(2, 2.2, 2), new THREE.MeshStandardMaterial({ color: 0x3c6ec8, roughness: 0.5, metalness: 0.4 }));
+  mapKiosk.position.set(-LOBBY_SIZE.x / 2 + 3, 1.1, 0);
+  mapKiosk.castShadow = true; mapKiosk.receiveShadow = true;
+  lobbyGroup.add(mapKiosk);
+  interactables.push({ position: mapKiosk.position.clone(), radius: 3.2, hint: 'Press E to open the Map Console', onInteract: openMapConsole });
+
+  // Editor Console kiosk.
+  const editorKiosk = new THREE.Mesh(new THREE.BoxGeometry(2, 2.2, 2), new THREE.MeshStandardMaterial({ color: 0x8a6a2a, roughness: 0.5, metalness: 0.4 }));
+  editorKiosk.position.set(-LOBBY_SIZE.x / 2 + 3, 1.1, 6);
+  editorKiosk.castShadow = true; editorKiosk.receiveShadow = true;
+  lobbyGroup.add(editorKiosk);
+  interactables.push({ position: editorKiosk.position.clone(), radius: 3.2, hint: 'Press E to open the Map Editor', onInteract: () => openMapEditor(null) });
+
+  // One physical door per saved map, spaced along the east wall (spacing
+  // shrinks automatically so any number of maps stays inside the wall).
+  const maps = K.listMaps(window.localStorage);
+  if (maps.length > 0) {
+    const spacing = Math.min(3.4, (LOBBY_SIZE.z - 2) / maps.length);
+    const startZ = -((maps.length - 1) * spacing) / 2;
+    maps.forEach((m, i) => {
+      const z = startZ + i * spacing;
+      const color = MAP_DOOR_COLORS[i % MAP_DOOR_COLORS.length];
+      buildMapEntryDoor(LOBBY_SIZE.x / 2 - 3, z, color, 'Press E to play "' + m.name + '"', () => enterMap(m));
+    });
   }
-  buildPortal(LOBBY_SIZE.x / 2 - 3, -4, 0x2a9fd6, 'Press E to play as Survivor', startSurvivorRound);
-  buildPortal(LOBBY_SIZE.x / 2 - 3, 4, 0xaa2a2a, 'Press E to play as Monster', startMonsterRound);
 
   // Real-time wall mirror, mounted on the north wall facing into the room.
   lobbyGroup.add(createWallMirror(0, 1.6, -LOBBY_SIZE.z / 2 + 0.22, 3, 2.2));
 }
 
-/* ================= facility (procedural maze + doors) ================= */
+/* ================= facility (built from a saved map's data) ================= */
 
-const GRID = 5;
 const CELL_SIZE = 7;
 const WALL_THICKNESS = 0.4;
-const DOOR_CHANCE = 0.35;
 const DOOR_CLOSED_DURATION = 5;
 const DOOR_COOLDOWN_DURATION = 10;
 const DOOR_INTERACT_RADIUS = 3;
 const FACILITY_CENTER = { x: 0, z: 300 };
-const BASE_X = FACILITY_CENTER.x - (CELL_SIZE * GRID) / 2;
-const BASE_Z = FACILITY_CENTER.z - (CELL_SIZE * GRID) / 2;
+let GRID_W = 5, GRID_H = 5;
+let BASE_X = FACILITY_CENTER.x - (CELL_SIZE * GRID_W) / 2;
+let BASE_Z = FACILITY_CENTER.z - (CELL_SIZE * GRID_H) / 2;
 
 function cellCenter(x, y) {
   return { x: BASE_X + x * CELL_SIZE + CELL_SIZE / 2, z: BASE_Z + y * CELL_SIZE + CELL_SIZE / 2 };
@@ -680,7 +893,12 @@ function cellKey(x, y) { return x + ',' + y; }
 function worldToCell(x, z) {
   const cx = Math.round((x - BASE_X - CELL_SIZE / 2) / CELL_SIZE);
   const cy = Math.round((z - BASE_Z - CELL_SIZE / 2) / CELL_SIZE);
-  return [Math.max(0, Math.min(GRID - 1, cx)), Math.max(0, Math.min(GRID - 1, cy))];
+  return [Math.max(0, Math.min(GRID_W - 1, cx)), Math.max(0, Math.min(GRID_H - 1, cy))];
+}
+function randomSpawnCell(list, fallback) {
+  if (!list || list.length === 0) return fallback;
+  const entry = list[Math.floor(Math.random() * list.length)];
+  return [entry.x, entry.y];
 }
 
 let facilityGroup = null;
@@ -688,7 +906,7 @@ let doors = [];
 let cellNeighbors = new Map();
 let facilityLights = [];
 
-function buildFacility() {
+function buildFacility(mapData) {
   if (facilityGroup) scene.remove(facilityGroup);
   facilityGroup = new THREE.Group();
   scene.add(facilityGroup);
@@ -698,19 +916,25 @@ function buildFacility() {
   facilityLights = [];
   scene.fog = new THREE.Fog(0x08090c, 10, 65);
 
-  const facilitySpan = CELL_SIZE * GRID;
+  GRID_W = mapData.width;
+  GRID_H = mapData.height;
+  BASE_X = FACILITY_CENTER.x - (CELL_SIZE * GRID_W) / 2;
+  BASE_Z = FACILITY_CENTER.z - (CELL_SIZE * GRID_H) / 2;
+
+  const spanX = CELL_SIZE * GRID_W, spanZ = CELL_SIZE * GRID_H;
   const floorTex = makeFloorTexture('#35353a', 4);
-  floorTex.repeat.set((facilitySpan + 4) / 4, (facilitySpan + 4) / 4);
+  floorTex.repeat.set((spanX + 4) / 4, (spanZ + 4) / 4);
   const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.95 });
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(facilitySpan + 4, facilitySpan + 4), floorMat);
+  const floor = new THREE.Mesh(new THREE.PlaneGeometry(spanX + 4, spanZ + 4), floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(FACILITY_CENTER.x, 0, FACILITY_CENTER.z);
+  floor.receiveShadow = true;
   facilityGroup.add(floor);
 
   const ceilingTex = makeMottledTexture('#28282c', { speckles: 1800, streaks: 20 });
-  ceilingTex.repeat.set(facilitySpan / 5, facilitySpan / 5);
+  ceilingTex.repeat.set(spanX / 5, spanZ / 5);
   const ceilingMat = new THREE.MeshStandardMaterial({ map: ceilingTex, roughness: 1 });
-  const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(facilitySpan + 4, facilitySpan + 4), ceilingMat);
+  const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(spanX + 4, spanZ + 4), ceilingMat);
   ceiling.rotation.x = Math.PI / 2;
   ceiling.position.set(FACILITY_CENTER.x, WALL_HEIGHT, FACILITY_CENTER.z);
   facilityGroup.add(ceiling);
@@ -724,6 +948,7 @@ function buildFacility() {
     const sizeZ = orientation === 'vertical' ? CELL_SIZE : WALL_THICKNESS;
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(sizeX, WALL_HEIGHT, sizeZ), wallMat);
     mesh.position.set(cx, WALL_HEIGHT / 2, cz);
+    mesh.castShadow = true; mesh.receiveShadow = true;
     facilityGroup.add(mesh);
     const baseboard = new THREE.Mesh(new THREE.BoxGeometry(sizeX + 0.04, 0.26, sizeZ + 0.04), baseboardMat);
     baseboard.position.set(cx, 0.13, cz);
@@ -731,20 +956,19 @@ function buildFacility() {
     facilityColliders.push({ minX: cx - sizeX / 2, maxX: cx + sizeX / 2, minZ: cz - sizeZ / 2, maxZ: cz + sizeZ / 2 });
   }
   const doorTex = makeHazardStripeTexture();
-  function doorMaterialFor(sizeX, sizeZ) {
+  function buildDoor(cx, cz, orientation) {
+    const spanLength = CELL_SIZE - 0.6;
+    const sizeX = orientation === 'vertical' ? WALL_THICKNESS : spanLength;
+    const sizeZ = orientation === 'vertical' ? spanLength : WALL_THICKNESS;
     const tex = doorTex.clone();
     tex.needsUpdate = true;
-    tex.repeat.set(Math.max(sizeX, sizeZ) / 1.4, WALL_HEIGHT / 1.4);
-    return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55, metalness: 0.5 });
-  }
-  function buildDoor(cx, cz, orientation) {
-    const sizeX = orientation === 'vertical' ? WALL_THICKNESS : CELL_SIZE - 0.6;
-    const sizeZ = orientation === 'vertical' ? CELL_SIZE - 0.6 : WALL_THICKNESS;
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(sizeX, WALL_HEIGHT, sizeZ), doorMaterialFor(sizeX, sizeZ));
-    mesh.position.set(cx, WALL_HEIGHT * 1.5, cz); // starts open: tucked up out of the doorway
-    facilityGroup.add(mesh);
+    tex.repeat.set(spanLength / 2.4, (WALL_HEIGHT - 0.3) / 2.4);
+    const panelMaterial = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55, metalness: 0.4 });
+    const doorGroup = buildComposedDoor(orientation, spanLength, WALL_HEIGHT, panelMaterial, true);
+    doorGroup.position.set(cx, WALL_HEIGHT * 1.5, cz); // starts open: tucked up out of the doorway
+    facilityGroup.add(doorGroup);
     const door = {
-      mesh, cx, cz,
+      group: doorGroup, cx, cz,
       rect: { minX: cx - sizeX / 2, maxX: cx + sizeX / 2, minZ: cz - sizeZ / 2, maxZ: cz + sizeZ / 2 },
       state: 'open', timer: 0,
     };
@@ -758,66 +982,35 @@ function buildFacility() {
     cellNeighbors.get(a).push({ x: bx, y: by, door });
     cellNeighbors.get(b).push({ x: ax, y: ay, door });
   }
-  function maybeDoor(cx, cz, orientation, ax, ay, bx, by) {
-    if (Math.random() < DOOR_CHANCE) {
-      addEdge(ax, ay, bx, by, buildDoor(cx, cz, orientation));
-    } else {
-      addEdge(ax, ay, bx, by, null);
-    }
-  }
 
-  // Recursive-backtracker maze generation (regenerated fresh every round).
-  const visited = [];
-  const open = []; // open[x][y] = { N, S, E, W }
-  for (let x = 0; x < GRID; x++) {
-    visited.push(new Array(GRID).fill(false));
-    const row = [];
-    for (let y = 0; y < GRID; y++) row.push({});
-    open.push(row);
-  }
-  function shuffledNeighbors(x, y) {
-    const list = [];
-    if (y > 0) list.push([x, y - 1, 'N', 'S']);
-    if (y < GRID - 1) list.push([x, y + 1, 'S', 'N']);
-    if (x > 0) list.push([x - 1, y, 'W', 'E']);
-    if (x < GRID - 1) list.push([x + 1, y, 'E', 'W']);
-    for (let i = list.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [list[i], list[j]] = [list[j], list[i]];
-    }
-    return list;
-  }
-  function carve(x, y) {
-    visited[x][y] = true;
-    for (const [nx, ny, dir, opp] of shuffledNeighbors(x, y)) {
-      if (!visited[nx][ny]) {
-        open[x][y][dir] = true;
-        open[nx][ny][opp] = true;
-        carve(nx, ny);
+  // Build the facility directly from the map's edge grid -- vEdges[x][y]
+  // is the edge to the left of cell (x,y), hEdges[x][y] the edge above
+  // it (see js/maplogic.js). Boundary edges are always 'wall'.
+  for (let x = 0; x <= GRID_W; x++) {
+    for (let y = 0; y < GRID_H; y++) {
+      const state = mapData.vEdges[x][y];
+      const edgeX = BASE_X + x * CELL_SIZE;
+      const edgeZ = BASE_Z + y * CELL_SIZE + CELL_SIZE / 2;
+      if (state === 'wall') {
+        buildWallSegment(edgeX, edgeZ, 'vertical');
+      } else if (x > 0 && x < GRID_W) {
+        if (state === 'door') addEdge(x - 1, y, x, y, buildDoor(edgeX, edgeZ, 'vertical'));
+        else addEdge(x - 1, y, x, y, null);
       }
     }
   }
-  carve(Math.floor(Math.random() * GRID), Math.floor(Math.random() * GRID));
-
-  for (let x = 0; x < GRID; x++) {
-    for (let y = 0; y < GRID; y++) {
-      const { x: cx, z: cz } = cellCenter(x, y);
-      const hasOpeningW = x > 0 && open[x][y].W;
-      if (!hasOpeningW) buildWallSegment(cx - CELL_SIZE / 2, cz, 'vertical');
-      else maybeDoor(cx - CELL_SIZE / 2, cz, 'vertical', x, y, x - 1, y);
-
-      const hasOpeningN = y > 0 && open[x][y].N;
-      if (!hasOpeningN) buildWallSegment(cx, cz - CELL_SIZE / 2, 'horizontal');
-      else maybeDoor(cx, cz - CELL_SIZE / 2, 'horizontal', x, y, x, y - 1);
+  for (let x = 0; x < GRID_W; x++) {
+    for (let y = 0; y <= GRID_H; y++) {
+      const state = mapData.hEdges[x][y];
+      const edgeX = BASE_X + x * CELL_SIZE + CELL_SIZE / 2;
+      const edgeZ = BASE_Z + y * CELL_SIZE;
+      if (state === 'wall') {
+        buildWallSegment(edgeX, edgeZ, 'horizontal');
+      } else if (y > 0 && y < GRID_H) {
+        if (state === 'door') addEdge(x, y - 1, x, y, buildDoor(edgeX, edgeZ, 'horizontal'));
+        else addEdge(x, y - 1, x, y, null);
+      }
     }
-  }
-  for (let y = 0; y < GRID; y++) {
-    const { z: cz } = cellCenter(GRID - 1, y);
-    buildWallSegment(BASE_X + GRID * CELL_SIZE, cz, 'vertical');
-  }
-  for (let x = 0; x < GRID; x++) {
-    const { x: cx } = cellCenter(x, GRID - 1);
-    buildWallSegment(cx, BASE_Z + GRID * CELL_SIZE, 'horizontal');
   }
 
   // Flickering corridor lights (with a visible fixture, not a bare point
@@ -826,8 +1019,8 @@ function buildFacility() {
   const crateMat = new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 1 });
   const fixtureMat = new THREE.MeshStandardMaterial({ color: 0xfff0c8, emissive: 0xfff0c8, emissiveIntensity: 1.2, roughness: 0.6 });
   const pipeMat = new THREE.MeshStandardMaterial({ color: 0x484c50, roughness: 0.5, metalness: 0.7 });
-  for (let x = 0; x < GRID; x++) {
-    for (let y = 0; y < GRID; y++) {
+  for (let x = 0; x < GRID_W; x++) {
+    for (let y = 0; y < GRID_H; y++) {
       const { x: cx, z: cz } = cellCenter(x, y);
       if (Math.random() < 0.6) {
         const fixture = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.12, 0.3), fixtureMat);
@@ -853,6 +1046,7 @@ function buildFacility() {
         const crate = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), crateMat);
         crate.position.set(ox, size / 2, oz);
         crate.rotation.y = Math.random() * Math.PI * 2;
+        crate.castShadow = true; crate.receiveShadow = true;
         facilityGroup.add(crate);
         facilityColliders.push({ minX: ox - size / 2, maxX: ox + size / 2, minZ: oz - size / 2, maxZ: oz + size / 2 });
       }
@@ -875,7 +1069,7 @@ function tickDoors(dt) {
       }
     }
     const targetY = door.state === 'closed' ? WALL_HEIGHT / 2 : WALL_HEIGHT * 1.5;
-    door.mesh.position.y += (targetY - door.mesh.position.y) * Math.min(1, dt * 6);
+    door.group.position.y += (targetY - door.group.position.y) * Math.min(1, dt * 6);
   }
 }
 
@@ -930,7 +1124,6 @@ function bfsDistanceField(startX, startY) {
 /* ================= round state ================= */
 
 const ROUND_DURATION = 300;
-const TARGET_SURVIVOR_COUNT = 4;
 const CATCH_RADIUS = 1.6;
 const MONSTER_REPATH_INTERVAL = 0.5;
 const BOT_DECISION_INTERVAL = 0.6;
@@ -945,21 +1138,33 @@ let roundTimeLeft = 0;
 let monster = null;
 let bots = [];
 let survivorsLeft = 0;
+let currentMapData = null;
 
-function survivorSpawnCellFor(i) {
-  const offsets = [[0, 0], [1, 0], [0, 1], [1, 1], [2, 0], [0, 2]];
-  const o = offsets[i % offsets.length];
-  return [Math.min(GRID - 1, o[0]), Math.min(GRID - 1, o[1])];
+// What survivor bots flee FROM: the AI monster's cell in Survivor Mode
+// (the player isn't the threat there), the player's own cell in Monster
+// Mode (the player IS the monster).
+function threatCellForBots() {
+  if (mode === 'monster') return worldToCell(camera.position.x, camera.position.z);
+  if (mode === 'survivor' && monster) return worldToCell(monster.group.position.x, monster.group.position.z);
+  return [0, 0];
 }
 
 function tickMonsterAI(dt, nowSec) {
-  const playerCell = worldToCell(camera.position.x, camera.position.z);
   const monsterCell = worldToCell(monster.group.position.x, monster.group.position.z);
 
   if (nowSec - monster.lastRepath > MONSTER_REPATH_INTERVAL) {
     monster.lastRepath = nowSec;
-    const path = bfsPath(monsterCell[0], monsterCell[1], playerCell[0], playerCell[1]);
-    monster.waypoints = (path || []).map(([x, y]) => cellCenter(x, y));
+    // Chase whichever of {player, alive survivor bots} is nearest by
+    // actual path length -- not just the player, now that Survivor Mode
+    // can have other survivor bots sharing the facility too.
+    const candidates = [worldToCell(camera.position.x, camera.position.z)];
+    for (const bot of bots) if (bot.alive) candidates.push(worldToCell(bot.group.position.x, bot.group.position.z));
+    let bestPath = null;
+    for (const cell of candidates) {
+      const path = bfsPath(monsterCell[0], monsterCell[1], cell[0], cell[1]);
+      if (path && (bestPath === null || path.length < bestPath.length)) bestPath = path;
+    }
+    monster.waypoints = (bestPath || []).map(([x, y]) => cellCenter(x, y));
   }
 
   if (monster.waypoints.length > 0) {
@@ -979,8 +1184,8 @@ function tickMonsterAI(dt, nowSec) {
 }
 
 function tickBotsAI(dt, nowSec) {
-  const monsterCell = worldToCell(camera.position.x, camera.position.z); // the player IS the monster in this mode
-  const distField = bfsDistanceField(monsterCell[0], monsterCell[1]);
+  const threatCell = threatCellForBots();
+  const distField = bfsDistanceField(threatCell[0], threatCell[1]);
 
   for (const bot of bots) {
     if (!bot.alive) continue;
@@ -1003,7 +1208,8 @@ function tickBotsAI(dt, nowSec) {
       const dist = Math.hypot(dx, dz);
       if (dist < WAYPOINT_ARRIVE_DIST) {
         if (bot.waypoint.doorCrossed && bot.waypoint.doorCrossed.state === 'open') {
-          if (distanceXZ(camera.position, { x: bot.waypoint.doorCrossed.cx, z: bot.waypoint.doorCrossed.cz }) < DOOR_CLOSE_ALERT_RADIUS) {
+          const threatWorld = cellCenter(threatCell[0], threatCell[1]);
+          if (distanceXZ(threatWorld, { x: bot.waypoint.doorCrossed.cx, z: bot.waypoint.doorCrossed.cz }) < DOOR_CLOSE_ALERT_RADIUS) {
             closeDoor(bot.waypoint.doorCrossed);
           }
         }
@@ -1038,7 +1244,9 @@ function updateMatchHud() {
   if (!roundActive) { matchTimerEl.textContent = ''; matchStatusEl.textContent = ''; survivorsLeftEl.textContent = ''; return; }
   matchTimerEl.textContent = formatTime(roundTimeLeft);
   matchStatusEl.textContent = mode === 'survivor' ? 'SURVIVE THE MONSTER' : 'HUNT THE SURVIVORS';
-  survivorsLeftEl.textContent = mode === 'monster' ? (survivorsLeft + ' Survivors Left') : '';
+  survivorsLeftEl.textContent = bots.length > 0
+    ? (survivorsLeft + (mode === 'survivor' ? ' Other Survivors Left' : ' Survivors Left'))
+    : '';
 }
 
 /* ================= title card + scene transitions ================= */
@@ -1091,20 +1299,41 @@ function playTransition(setupFn, title, subtitle) {
 
 /* ================= round start/end ================= */
 
-function startSurvivorRound() {
+function enterMap(mapData) {
+  const role = K.pickRole(save.lobbySize);
+  if (role === 'monster') startMonsterRound(mapData);
+  else startSurvivorRound(mapData);
+}
+
+function startSurvivorRound(mapData) {
   playTransition(() => {
     mode = 'survivor';
-    buildFacility();
+    currentMapData = mapData;
+    buildFacility(mapData);
     currentArea = 'facility';
-    const spawn = cellCenter(0, 0);
+    const spawnCell = randomSpawnCell(mapData.survivorSpawns, [0, 0]);
+    const spawn = cellCenter(spawnCell[0], spawnCell[1]);
     camera.position.set(spawn.x, EYE_H, spawn.z);
     yaw = 0; pitch = 0; camera.rotation.set(pitch, yaw, 0, 'YXZ');
 
     const skinDef = pickRandomUnlockedMonsterSkin();
-    const mCell = cellCenter(GRID - 1, GRID - 1);
+    const monsterCell = randomSpawnCell(mapData.monsterSpawns, [GRID_W - 1, GRID_H - 1]);
+    const mCell = cellCenter(monsterCell[0], monsterCell[1]);
     monster = { group: buildMonsterMesh(skinDef), waypoints: [], lastRepath: -999 };
     monster.group.position.set(mCell.x, 0, mCell.z);
     facilityGroup.add(monster.group);
+
+    const botCount = K.survivorBotCount(save.lobbySize, true);
+    bots = [];
+    for (let i = 0; i < botCount; i++) {
+      const cell = randomSpawnCell(mapData.survivorSpawns, [0, 0]);
+      const pos = cellCenter(cell[0], cell[1]);
+      const bot = { group: buildHazmatBotMesh(), seed: Math.random() * 100, alive: true, waypoint: null, lastDecision: -999 };
+      bot.group.position.set(pos.x, 0, pos.z);
+      facilityGroup.add(bot.group);
+      bots.push(bot);
+    }
+    survivorsLeft = bots.length;
 
     roundTimeLeft = ROUND_DURATION;
     roundActive = true;
@@ -1113,18 +1342,23 @@ function startSurvivorRound() {
   }, 'SURVIVOR MODE', 'Survive 5 minutes. Close doors to slow it down.');
 }
 
-function startMonsterRound() {
+function startMonsterRound(mapData) {
   playTransition(() => {
     mode = 'monster';
-    buildFacility();
+    currentMapData = mapData;
+    buildFacility(mapData);
     currentArea = 'facility';
-    const spawn = cellCenter(GRID - 1, GRID - 1);
+    const spawnCell = randomSpawnCell(mapData.monsterSpawns, [GRID_W - 1, GRID_H - 1]);
+    const spawn = cellCenter(spawnCell[0], spawnCell[1]);
     camera.position.set(spawn.x, EYE_H, spawn.z);
     yaw = 0; pitch = 0; camera.rotation.set(pitch, yaw, 0, 'YXZ');
 
+    monster = null; // the player IS the monster in this mode -- no AI monster object
+
+    const botCount = K.survivorBotCount(save.lobbySize, false);
     bots = [];
-    for (let i = 0; i < TARGET_SURVIVOR_COUNT; i++) {
-      const cell = survivorSpawnCellFor(i);
+    for (let i = 0; i < botCount; i++) {
+      const cell = randomSpawnCell(mapData.survivorSpawns, [0, 0]);
       const pos = cellCenter(cell[0], cell[1]);
       const bot = { group: buildHazmatBotMesh(), seed: Math.random() * 100, alive: true, waypoint: null, lastDecision: -999 };
       bot.group.position.set(pos.x, 0, pos.z);
@@ -1142,6 +1376,7 @@ function startMonsterRound() {
 
 function returnToLobby() {
   mode = null;
+  currentMapData = null;
   currentArea = 'lobby';
   scene.fog = null;
   if (monster) { facilityGroup.remove(monster.group); monster = null; }
@@ -1198,7 +1433,8 @@ function animate() {
   last = now;
   const nowSec = now / 1000;
 
-  const playing = gameStarted && !controlsLocked && blocker.style.display === 'none' && shopModal.hidden;
+  const playing = gameStarted && !controlsLocked && blocker.style.display === 'none'
+    && shopModal.hidden && mapConsoleModal.hidden && editorScreenEl.hidden;
 
   if (playing) {
     movePlayer(dt);
@@ -1234,11 +1470,14 @@ function animate() {
 
   if (roundActive) {
     roundTimeLeft -= dt;
+    if (bots.length > 0) tickBotsAI(dt, nowSec);
     if (mode === 'survivor') {
       tickMonsterAI(dt, nowSec);
       if (distanceXZ(camera.position, monster.group.position) < CATCH_RADIUS) endRound(false);
+      for (const bot of bots) {
+        if (bot.alive && distanceXZ(monster.group.position, bot.group.position) < CATCH_RADIUS) eliminateBot(bot);
+      }
     } else if (mode === 'monster') {
-      tickBotsAI(dt, nowSec);
       for (const bot of bots) {
         if (bot.alive && distanceXZ(camera.position, bot.group.position) < CATCH_RADIUS) eliminateBot(bot);
       }
@@ -1253,6 +1492,7 @@ function animate() {
 
 /* ================= boot sequence ================= */
 
+ensureStarterMap();
 buildLobby();
 camera.position.copy(lobbySpawnPoint());
 buildViewModel();
