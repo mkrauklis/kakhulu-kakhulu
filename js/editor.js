@@ -85,6 +85,45 @@
     return state === 'open' ? 2 : 5;
   }
 
+  // Rough preview of in-game lighting, so an author can see which corridors
+  // will read as black and which will be lit without having to hop into 3D
+  // to check. Modeled on how js/game.js's buildFacility actually places
+  // lights: every map.lights entry and 'worklight' decor becomes a
+  // THREE.PointLight with a falloff distance of 14 (lights) or 16
+  // (worklights) world units, and CELL_SIZE is 7 world units/cell, so those
+  // become a ~2 / ~2.3 cell radius here. This intentionally ignores walls
+  // (no line-of-sight check) and the random ambient corridor fixtures
+  // buildFacility also scatters (60% chance per cell, not part of the map
+  // data, so not something an author placed or can rely on) -- it's a
+  // design-time guide to the lights *you* control, not an exact render.
+  const AMBIENT_FLOOR = 0.05;
+  const BASE_DARK = { r: 8, g: 8, b: 10 };
+  function hexToRgb(hex) {
+    hex = (hex || '#fff4d2').replace('#', '');
+    if (hex.length === 3) hex = hex.split('').map((c) => c + c).join('');
+    const num = parseInt(hex, 16) || 0xfff4d2;
+    return { r: (num >> 16) & 255, g: (num >> 8) & 255, b: num & 255 };
+  }
+  function cellBrightness(map, x, y) {
+    let total = AMBIENT_FLOOR;
+    let rSum = 0, gSum = 0, bSum = 0, wSum = 0;
+    function addSource(lx, ly, intensity, color, radiusCells) {
+      const dist = Math.hypot(lx - x, ly - y);
+      const falloff = Math.max(0, 1 - dist / radiusCells);
+      if (falloff <= 0) return;
+      const weight = falloff * (intensity / 1.2);
+      total += weight;
+      const rgb = hexToRgb(color);
+      rSum += rgb.r * weight; gSum += rgb.g * weight; bSum += rgb.b * weight; wSum += weight;
+    }
+    for (const l of map.lights || []) addSource(l.x, l.y, l.intensity != null ? l.intensity : 1.2, l.color, 2.0);
+    for (const d of map.decor || []) if (d.type === 'worklight') addSource(d.x, d.y, 1.6, '#fff6d8', 2.29);
+    return {
+      brightness: Math.min(1, total),
+      color: wSum > 0 ? { r: rSum / wSum, g: gSum / wSum, b: bSum / wSum } : { r: 0xff, g: 0xf4, b: 0xd2 },
+    };
+  }
+
   function render() {
     const map = currentMap;
     const w = map.width, h = map.height;
@@ -97,8 +136,16 @@
     for (let x = 0; x < w; x++) {
       for (let y = 0; y < h; y++) {
         const px = PAD + x * CELL_PX, py = PAD + y * CELL_PX;
-        ctx.fillStyle = (hoverCell && hoverCell[0] === x && hoverCell[1] === y) ? '#33333c' : '#26262c';
+        const { brightness, color } = cellBrightness(map, x, y);
+        const r = Math.round(BASE_DARK.r + (color.r - BASE_DARK.r) * brightness);
+        const g = Math.round(BASE_DARK.g + (color.g - BASE_DARK.g) * brightness);
+        const b = Math.round(BASE_DARK.b + (color.b - BASE_DARK.b) * brightness);
+        ctx.fillStyle = 'rgb(' + r + ',' + g + ',' + b + ')';
         ctx.fillRect(px + 2, py + 2, CELL_PX - 4, CELL_PX - 4);
+        if (hoverCell && hoverCell[0] === x && hoverCell[1] === y) {
+          ctx.fillStyle = 'rgba(255,255,255,0.22)';
+          ctx.fillRect(px + 2, py + 2, CELL_PX - 4, CELL_PX - 4);
+        }
       }
     }
 
