@@ -10,9 +10,18 @@
   'use strict';
   const K = window.KKMapLogic;
 
-  const CELL_PX = 56;
-  const PAD = 24;
-  const EDGE_TOL = 11;
+  const CELL_PX = 84;
+  const PAD = 28;
+  const EDGE_TOL = 15;
+
+  const TOOL_HINTS = {
+    walls: 'Click near a cell\u2019s edge to cycle it: wall \u2192 open \u2192 door (gold).',
+    survivor: 'Click a cell to place or remove a survivor spawn (blue S).',
+    monster: 'Click a cell to place or remove a monster spawn (red M).',
+    light: 'Click a cell to toggle a light there.',
+    decor: 'Click a cell to cycle its decor: barrel \u2192 crate \u2192 work light \u2192 none.',
+    erase: 'Click a cell to clear its spawn, light, and decor.',
+  };
 
   const editorScreen = document.getElementById('editor-screen');
   const canvas = document.getElementById('editor-canvas');
@@ -32,6 +41,7 @@
   const deleteBtn = document.getElementById('ed-delete');
   const backBtn = document.getElementById('ed-back');
   const messagesEl = document.getElementById('ed-messages');
+  const toolHintEl = document.getElementById('ed-tool-hint');
   const toolButtons = Array.prototype.slice.call(document.querySelectorAll('.ed-tool'));
 
   let currentMap = K.createEmptyMap(5, 5, 'Untitled Map');
@@ -199,6 +209,7 @@
   function setTool(tool) {
     currentTool = tool;
     toolButtons.forEach((btn) => btn.classList.toggle('active', btn.dataset.tool === tool));
+    toolHintEl.textContent = TOOL_HINTS[tool] || '';
   }
   toolButtons.forEach((btn) => btn.addEventListener('click', () => setTool(btn.dataset.tool)));
 

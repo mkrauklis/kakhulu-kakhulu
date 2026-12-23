@@ -274,6 +274,16 @@ canvas.game-canvas {
 #ed-delete { background: #8a2626; }
 #ed-save { background: #2d6b44; }
 .ed-messages { font-size: 0.82rem; min-height: 1.2em; }
+.ed-row-label { font-size: 0.8rem; color: #9b9ba3; text-transform: uppercase; letter-spacing: 0.04em; }
+.ed-row-spacer { flex: 1; }
+.ed-tool-hint { font-size: 0.82rem; color: #9b9ba3; min-height: 1.2em; }
+.ed-more { font-size: 0.85rem; }
+.ed-more summary {
+  cursor: pointer; color: #cdcdd2; padding: 0.2rem 0; user-select: none;
+}
+.ed-more summary:hover { color: #fff; }
+.ed-more[open] summary { margin-bottom: 0.5rem; }
+.ed-more .editor-toolbar-row { margin-top: 0.4rem; }
 .editor-canvas-wrap {
   flex: 1; overflow: auto; display: flex; align-items: center; justify-content: center;
   padding: 1.5rem;
