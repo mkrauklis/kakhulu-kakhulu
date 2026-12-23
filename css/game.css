@@ -77,6 +77,25 @@ canvas.game-canvas {
 #interact-hint.show, #door-hint.show { opacity: 1; }
 #door-hint { bottom: 18%; }
 
+/* ---------------- hazmat mask lens (Survivor Mode only) ---------------- */
+/* A rounded "lens" window framed by near-black, same spread-box-shadow
+   trick used for a vignette: the element itself is transparent, its
+   shadow fills everything outside its rounded-rect bounds. Gives the
+   view a goggle/mask-lens read without an actual WebGL post-process
+   pass (this engine has no shader pipeline to hook one into). */
+#mask-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+  margin: 2vh 2.2vw;
+  border-radius: 40% / 34%;
+  box-shadow:
+    inset 0 0 90px 22px rgba(0, 0, 0, 0.55),
+    inset 0 70px 110px -50px rgba(150, 210, 190, 0.1),
+    0 0 0 200vmax rgba(4, 5, 7, 0.97);
+}
+
 /* ---------------- fade / title card ---------------- */
 
 #fade-overlay {
@@ -224,6 +243,7 @@ canvas.game-canvas {
   border: none; border-radius: 5px; padding: 0.4rem 0.8rem; font-weight: 700; cursor: pointer;
 }
 .map-row .map-play-btn { background: #3c6ec8; color: #fff; }
+.map-row .map-play-btn:disabled { background: #4a4a52; color: #9b9ba3; cursor: not-allowed; }
 .map-row .map-delete-btn { background: #8a2626; color: #fff; }
 .map-empty-note { color: #9b9ba3; font-size: 0.9rem; }
 

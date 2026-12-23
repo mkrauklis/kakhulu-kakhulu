@@ -22,12 +22,17 @@
  *                                 // Edge values: 'wall' | 'open' | 'door'.
  *     survivorSpawns: [{x,y},...]
  *     monsterSpawns: [{x,y},...]
+ *     lights: [{x,y,color,intensity},...]   // at most one per cell
+ *     decor:  [{x,y,type},...]               // at most one per cell; type is one of DECOR_TYPES
  *   }
  */
 (function (global) {
   'use strict';
 
   const EDGE_STATES = ['wall', 'open', 'door'];
+  const DECOR_TYPES = ['barrel', 'crate', 'worklight'];
+  const DEFAULT_LIGHT_COLOR = '#fff4d2';
+  const DEFAULT_LIGHT_INTENSITY = 1.2;
   const MAPS_STORAGE_KEY = 'kakhuluKakhulu_maps_v1';
   const MIN_SIZE = 2, MAX_SIZE = 12;
 
@@ -60,6 +65,8 @@
       vEdges, hEdges,
       survivorSpawns: [],
       monsterSpawns: [],
+      lights: [],
+      decor: [],
     };
   }
 
@@ -107,6 +114,51 @@
     if (mi >= 0) map.monsterSpawns.splice(mi, 1);
   }
 
+  /* ---- lights (at most one per cell) ---- */
+
+  function findLightIndex(map, x, y) {
+    return (map.lights || []).findIndex((l) => l.x === x && l.y === y);
+  }
+  function toggleLight(map, x, y, color, intensity) {
+    if (!map.lights) map.lights = [];
+    const idx = findLightIndex(map, x, y);
+    if (idx >= 0) { map.lights.splice(idx, 1); return false; }
+    map.lights.push({ x, y, color: color || DEFAULT_LIGHT_COLOR, intensity: intensity != null ? intensity : DEFAULT_LIGHT_INTENSITY });
+    return true;
+  }
+  function removeLightAt(map, x, y) {
+    const idx = findLightIndex(map, x, y);
+    if (idx >= 0) map.lights.splice(idx, 1);
+  }
+
+  /* ---- decor (at most one per cell; cycles through DECOR_TYPES then clears) ---- */
+
+  function findDecorIndex(map, x, y) {
+    return (map.decor || []).findIndex((d) => d.x === x && d.y === y);
+  }
+  function cycleDecorAt(map, x, y) {
+    if (!map.decor) map.decor = [];
+    const idx = findDecorIndex(map, x, y);
+    if (idx < 0) { map.decor.push({ x, y, type: DECOR_TYPES[0] }); return DECOR_TYPES[0]; }
+    const nextIdx = DECOR_TYPES.indexOf(map.decor[idx].type) + 1;
+    if (nextIdx >= DECOR_TYPES.length) { map.decor.splice(idx, 1); return null; }
+    map.decor[idx].type = DECOR_TYPES[nextIdx];
+    return map.decor[idx].type;
+  }
+  function removeDecorAt(map, x, y) {
+    const idx = findDecorIndex(map, x, y);
+    if (idx >= 0) map.decor.splice(idx, 1);
+  }
+
+  // Clears everything placeable-via-tool at a cell (spawns, light, decor) --
+  // used by the editor's Erase tool. Doesn't touch walls/doors, which are
+  // edge-cycled independently of the current tool.
+  function eraseAt(map, x, y) {
+    removeAnySpawnAt(map, x, y);
+    removeLightAt(map, x, y);
+    removeDecorAt(map, x, y);
+  }
+
   function resizeMap(map, newWidth, newHeight) {
     newWidth = clamp(newWidth | 0, MIN_SIZE, MAX_SIZE);
     newHeight = clamp(newHeight | 0, MIN_SIZE, MAX_SIZE);
@@ -128,6 +180,8 @@
     }
     fresh.survivorSpawns = map.survivorSpawns.filter((s) => s.x < newWidth && s.y < newHeight);
     fresh.monsterSpawns = map.monsterSpawns.filter((s) => s.x < newWidth && s.y < newHeight);
+    fresh.lights = (map.lights || []).filter((l) => l.x < newWidth && l.y < newHeight).map((l) => ({ ...l }));
+    fresh.decor = (map.decor || []).filter((d) => d.x < newWidth && d.y < newHeight).map((d) => ({ ...d }));
     return fresh;
   }
 
@@ -284,6 +338,8 @@
     data.id = data.id || generateId();
     data.survivorSpawns = data.survivorSpawns || [];
     data.monsterSpawns = data.monsterSpawns || [];
+    data.lights = data.lights || [];
+    data.decor = data.decor || [];
     data.schemaVersion = data.schemaVersion || 1;
     return data;
   }
@@ -319,10 +375,14 @@
 
   /* ---- role odds ---- */
 
-  // Purely 1/lobbySize -- 2 players -> 50%, 4 players -> 25%, etc.
+  // 1/lobbySize (4 players -> 25%, 10 players -> 10%, etc.), but capped so
+  // the player is always more likely to be a Survivor than the Monster --
+  // even at the smallest lobby size (2, which is 1/2 uncapped) this never
+  // exceeds MAX_MONSTER_PROBABILITY.
+  const MAX_MONSTER_PROBABILITY = 0.3;
   function monsterProbability(lobbySize) {
     lobbySize = Math.max(1, lobbySize | 0);
-    return 1 / lobbySize;
+    return Math.min(1 / lobbySize, MAX_MONSTER_PROBABILITY);
   }
   function pickRole(lobbySize, rng) {
     rng = rng || Math.random;
@@ -339,10 +399,13 @@
   }
 
   global.KKMapLogic = {
-    EDGE_STATES, MIN_SIZE, MAX_SIZE,
+    EDGE_STATES, MIN_SIZE, MAX_SIZE, MAX_MONSTER_PROBABILITY, DECOR_TYPES,
     createEmptyMap, cloneMap, resizeMap,
     isInternalVEdge, isInternalHEdge, getEdge, setEdge, cycleEdge,
     findSpawnIndex, toggleSpawn, removeAnySpawnAt,
+    findLightIndex, toggleLight, removeLightAt,
+    findDecorIndex, cycleDecorAt, removeDecorAt,
+    eraseAt,
     randomizeMaze,
     cellKey, buildAdjacency, bfsPath, bfsDistanceField,
     validateMap, serializeMap, deserializeMap,

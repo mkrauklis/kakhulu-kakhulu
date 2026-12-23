@@ -104,17 +104,66 @@ test('removeAnySpawnAt clears both spawn types at a cell', () => {
   assertEqual(m.monsterSpawns.length, 0);
 });
 
+// --- lights ---
+test('toggleLight adds then removes a light at the same cell, with defaults', () => {
+  const m = K.createEmptyMap(3, 3, 'x');
+  assertEqual(m.lights.length, 0);
+  K.toggleLight(m, 1, 1);
+  assertEqual(m.lights.length, 1);
+  assertEqual(m.lights[0].color, '#fff4d2');
+  assert(m.lights[0].intensity > 0, 'default intensity should be positive');
+  K.toggleLight(m, 1, 1);
+  assertEqual(m.lights.length, 0);
+});
+
+test('toggleLight accepts a custom color/intensity', () => {
+  const m = K.createEmptyMap(3, 3, 'x');
+  K.toggleLight(m, 0, 0, '#ff0000', 2.5);
+  assertEqual(m.lights[0].color, '#ff0000');
+  assertEqual(m.lights[0].intensity, 2.5);
+});
+
+// --- decor ---
+test('cycleDecorAt cycles through all DECOR_TYPES then clears', () => {
+  const m = K.createEmptyMap(3, 3, 'x');
+  for (const expected of K.DECOR_TYPES) {
+    assertEqual(K.cycleDecorAt(m, 1, 1), expected);
+    assertEqual(m.decor.length, 1);
+  }
+  assertEqual(K.cycleDecorAt(m, 1, 1), null, 'cycling past the last type should clear it');
+  assertEqual(m.decor.length, 0);
+});
+
+test('eraseAt clears spawns, light, and decor at a cell but nothing elsewhere', () => {
+  const m = K.createEmptyMap(3, 3, 'x');
+  K.toggleSpawn(m, 'survivor', 1, 1);
+  K.toggleLight(m, 1, 1);
+  K.cycleDecorAt(m, 1, 1);
+  K.toggleSpawn(m, 'monster', 2, 2);
+  K.eraseAt(m, 1, 1);
+  assertEqual(m.survivorSpawns.length, 0);
+  assertEqual(m.lights.length, 0);
+  assertEqual(m.decor.length, 0);
+  assertEqual(m.monsterSpawns.length, 1, 'a cell untouched by eraseAt should be unaffected');
+});
+
 // --- resize ---
-test('resizeMap preserves overlapping edges and drops out-of-bounds spawns', () => {
+test('resizeMap preserves overlapping edges and drops out-of-bounds spawns/lights/decor', () => {
   const m = K.createEmptyMap(4, 4, 'x');
   K.setEdge(m, 'v', 1, 0, 'open');
   K.toggleSpawn(m, 'survivor', 0, 0);
   K.toggleSpawn(m, 'survivor', 3, 3);
+  K.toggleLight(m, 0, 0);
+  K.toggleLight(m, 3, 3);
+  K.cycleDecorAt(m, 0, 0);
+  K.cycleDecorAt(m, 3, 3);
   const resized = K.resizeMap(m, 2, 2);
   assertEqual(resized.width, 2);
   assertEqual(K.getEdge(resized, 'v', 1, 0), 'open', 'overlapping edge should survive the resize');
   assertEqual(resized.survivorSpawns.length, 1, 'the out-of-bounds spawn should be dropped');
   assertEqual(resized.survivorSpawns[0].x, 0);
+  assertEqual(resized.lights.length, 1, 'the out-of-bounds light should be dropped');
+  assertEqual(resized.decor.length, 1, 'the out-of-bounds decor should be dropped');
 });
 
 // --- randomizeMaze + connectivity ---
@@ -198,6 +247,8 @@ test('serializeMap -> deserializeMap round-trips a map exactly', () => {
   K.setEdge(m, 'v', 1, 0, 'door');
   K.toggleSpawn(m, 'survivor', 0, 0);
   K.toggleSpawn(m, 'monster', 3, 2);
+  K.toggleLight(m, 2, 1, '#00ff00', 1.8);
+  K.cycleDecorAt(m, 1, 1);
   const json = K.serializeMap(m);
   const restored = K.deserializeMap(json);
   assertEqual(JSON.stringify(restored), JSON.stringify(m));
@@ -207,6 +258,15 @@ test('deserializeMap rejects garbage JSON', () => {
   let threw = false;
   try { K.deserializeMap('{"not":"a map"}'); } catch (e) { threw = true; }
   assert(threw, 'should throw when vEdges/hEdges are missing');
+});
+
+test('deserializeMap defaults lights/decor to [] for maps saved before they existed', () => {
+  const m = K.createEmptyMap(2, 2, 'Old Map');
+  delete m.lights;
+  delete m.decor;
+  const restored = K.deserializeMap(JSON.stringify(m));
+  assertEqual(restored.lights.length, 0);
+  assertEqual(restored.decor.length, 0);
 });
 
 // --- storage (fake localStorage) ---
@@ -233,11 +293,17 @@ test('saveMap/listMaps/getMap/deleteMap round-trip through a fake storage', () =
 });
 
 // --- role odds ---
-test('monsterProbability is exactly 1/lobbySize for the documented examples', () => {
-  assertEqual(K.monsterProbability(2), 0.5);
+test('monsterProbability is 1/lobbySize once that is below the cap', () => {
   assertEqual(K.monsterProbability(4), 0.25);
-  assertEqual(K.monsterProbability(1), 1);
   assertEqual(K.monsterProbability(10), 0.1);
+});
+
+test('monsterProbability is capped at MAX_MONSTER_PROBABILITY for small lobbies', () => {
+  // Uncapped these would be 1/2=0.5 and 1/1=1 -- always want Survivor to
+  // stay the more likely role, even at the smallest lobby sizes.
+  assertEqual(K.monsterProbability(2), K.MAX_MONSTER_PROBABILITY);
+  assertEqual(K.monsterProbability(1), K.MAX_MONSTER_PROBABILITY);
+  assert(K.monsterProbability(2) < 0.5, 'monsterProbability(2) should be well below a 50/50 split');
 });
 
 test('pickRole respects an injected rng deterministically at the boundary', () => {
@@ -246,7 +312,7 @@ test('pickRole respects an injected rng deterministically at the boundary', () =
   assertEqual(K.pickRole(4, () => 0.26), 'survivor');
 });
 
-test('survivorBotCount matches the documented examples (2p 50/50, 4p 25/75)', () => {
+test('survivorBotCount matches the documented examples (2p, 4p)', () => {
   // 2 players, you are the survivor: 1 monster (AI) + you -- 0 other bots.
   assertEqual(K.survivorBotCount(2, true), 0);
   // 2 players, you are the monster: the other player is a survivor bot.

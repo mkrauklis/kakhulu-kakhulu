@@ -94,6 +94,8 @@
 
     for (const s of map.survivorSpawns) drawSpawnIcon(s.x, s.y, '#2a9fd6', 'S');
     for (const s of map.monsterSpawns) drawSpawnIcon(s.x, s.y, '#c23a3a', 'M');
+    for (const l of map.lights || []) drawLightIcon(l.x, l.y, l.color);
+    for (const d of map.decor || []) drawDecorIcon(d.x, d.y, d.type);
 
     ctx.lineCap = 'round';
     for (let x = 0; x <= w; x++) {
@@ -128,6 +130,35 @@
     ctx.fillText(label, cx, cy + 1);
   }
 
+  function drawLightIcon(x, y, color) {
+    // Small glowing marker in the cell's top-left corner, so it doesn't
+    // fully overlap a spawn icon (centered) or a decor icon (bottom-right).
+    const cx = PAD + x * CELL_PX + CELL_PX * 0.24, cy = PAD + y * CELL_PX + CELL_PX * 0.24;
+    const r = CELL_PX * 0.13;
+    const glow = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 2.4);
+    glow.addColorStop(0, color);
+    glow.addColorStop(1, 'rgba(0,0,0,0)');
+    ctx.fillStyle = glow;
+    ctx.beginPath(); ctx.arc(cx, cy, r * 2.4, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = color;
+    ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineWidth = 1; ctx.stroke();
+  }
+
+  const DECOR_COLORS = { barrel: '#9a4a2a', crate: '#8a7250', worklight: '#cfcfcf' };
+  function drawDecorIcon(x, y, type) {
+    // Small square marker in the cell's bottom-right corner.
+    const size = CELL_PX * 0.3;
+    const cx = PAD + x * CELL_PX + CELL_PX - size * 0.7, cy = PAD + y * CELL_PX + CELL_PX - size * 0.7;
+    ctx.fillStyle = DECOR_COLORS[type] || '#8a7250';
+    ctx.fillRect(cx - size / 2, cy - size / 2, size, size);
+    ctx.strokeStyle = 'rgba(0,0,0,0.6)'; ctx.lineWidth = 1; ctx.strokeRect(cx - size / 2, cy - size / 2, size, size);
+    ctx.fillStyle = '#fff';
+    ctx.font = 'bold ' + Math.round(size * 0.7) + 'px sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(type.charAt(0).toUpperCase(), cx, cy + 1);
+  }
+
   function cellFromEvent(e) {
     const mx = e.offsetX - PAD, my = e.offsetY - PAD;
     const cellX = Math.floor(mx / CELL_PX), cellY = Math.floor(my / CELL_PX);
@@ -157,7 +188,9 @@
     if (!handledEdge) {
       if (currentTool === 'survivor') K.toggleSpawn(currentMap, 'survivor', cellX, cellY);
       else if (currentTool === 'monster') K.toggleSpawn(currentMap, 'monster', cellX, cellY);
-      else if (currentTool === 'erase') K.removeAnySpawnAt(currentMap, cellX, cellY);
+      else if (currentTool === 'light') K.toggleLight(currentMap, cellX, cellY);
+      else if (currentTool === 'decor') K.cycleDecorAt(currentMap, cellX, cellY);
+      else if (currentTool === 'erase') K.eraseAt(currentMap, cellX, cellY);
     }
     render();
     showMessage();

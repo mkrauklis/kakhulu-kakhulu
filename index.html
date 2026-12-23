@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kakhulu Kakhulu</title>
 <meta name="description" content="Kakhulu Kakhulu — survive 5 minutes as a hazmat worker hunted by a monster in a maze facility, or play as the monster yourself.">
-<link rel="stylesheet" href="css/game.css?v=2">
+<link rel="stylesheet" href="css/game.css?v=4">
 <!-- Classic script, not type="module" -- ES modules are blocked over
      file://, which would break double-clicking this file. Pinned to
      0.149.0: the last version before three.js deprecated this classic
@@ -25,6 +25,8 @@
     <div id="interact-hint"></div>
     <div id="door-hint"></div>
   </div>
+
+  <div id="mask-overlay" hidden></div>
 
   <div id="fade-overlay"></div>
   <div id="title-card" hidden></div>
@@ -112,7 +114,9 @@
       <button class="ed-tool active" data-tool="walls">Walls / Doors (click an edge)</button>
       <button class="ed-tool" data-tool="survivor">Place Survivor Spawn</button>
       <button class="ed-tool" data-tool="monster">Place Monster Spawn</button>
-      <button class="ed-tool" data-tool="erase">Erase Spawn</button>
+      <button class="ed-tool" data-tool="light">Place Light</button>
+      <button class="ed-tool" data-tool="decor">Place Decor (click again to cycle)</button>
+      <button class="ed-tool" data-tool="erase">Erase</button>
     </div>
     <div id="ed-messages" class="ed-messages"></div>
   </div>
@@ -121,8 +125,8 @@
   </div>
 </div>
 
-<script src="js/maplogic.js?v=1" defer></script>
-<script src="js/editor.js?v=1" defer></script>
-<script src="js/game.js?v=13" defer></script>
+<script src="js/maplogic.js?v=3" defer></script>
+<script src="js/editor.js?v=2" defer></script>
+<script src="js/game.js?v=19" defer></script>
 </body>
 </html>

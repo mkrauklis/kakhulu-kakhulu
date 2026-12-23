@@ -168,6 +168,50 @@ function makeHazardStripeTexture() {
   return tex;
 }
 
+// A worn-rubber glove look -- fine grain, diagonal wrinkle/fold creases,
+// and a few soft wet-highlight blobs -- so the first-person gloves read
+// as textured rubber instead of a flat-shaded color, matching this
+// site's "generate it on a <canvas>, no external image assets" rule
+// (see README) rather than embedding a reference photo as a texture.
+function makeRubberGloveTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size; canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 1400; i++) {
+    const x = Math.random() * size, y = Math.random() * size;
+    const dark = Math.random() < 0.5;
+    ctx.fillStyle = dark ? `rgba(0,0,0,${0.05 + Math.random() * 0.1})` : `rgba(255,255,255,${0.03 + Math.random() * 0.08})`;
+    ctx.fillRect(x, y, 1, 1);
+  }
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 30; i++) {
+    const x0 = Math.random() * size, y0 = Math.random() * size;
+    const len = 18 + Math.random() * 55;
+    const ang = Math.PI / 2 + (Math.random() - 0.5) * 1.1;
+    ctx.strokeStyle = `rgba(0,0,0,${0.08 + Math.random() * 0.16})`;
+    ctx.lineWidth = 1 + Math.random() * 2;
+    ctx.beginPath();
+    ctx.moveTo(x0, y0);
+    ctx.lineTo(x0 + Math.cos(ang) * len, y0 + Math.sin(ang) * len);
+    ctx.stroke();
+  }
+  for (let i = 0; i < 12; i++) {
+    const x = Math.random() * size, y = Math.random() * size;
+    const r = 6 + Math.random() * 20;
+    const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+    grad.addColorStop(0, 'rgba(255,255,255,0.3)');
+    grad.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
 /* ================= persistence (localStorage) ================= */
 
 const STORAGE_KEY = 'kakhuluKakhulu_save_v1';
@@ -404,8 +448,14 @@ function refreshMapConsoleList() {
     row.appendChild(meta);
     const playBtn = document.createElement('button');
     playBtn.className = 'map-play-btn';
-    playBtn.textContent = 'Play';
-    playBtn.addEventListener('click', () => { closeMapConsole(); enterMap(m); });
+    const cooldownLeft = lobbyCooldownUntil - Date.now();
+    if (cooldownLeft > 0) {
+      playBtn.textContent = 'Wait ' + Math.ceil(cooldownLeft / 1000) + 's';
+      playBtn.disabled = true;
+    } else {
+      playBtn.textContent = 'Play';
+      playBtn.addEventListener('click', () => { closeMapConsole(); enterMap(m); });
+    }
     row.appendChild(playBtn);
     const deleteBtn = document.createElement('button');
     deleteBtn.className = 'map-delete-btn';
@@ -447,14 +497,49 @@ function openMapEditor(mapId) {
 /* ================= first-person view-model hands ================= */
 
 let viewModelGroup;
+let rubberGloveTex = null; // generated once, shared (via .map) by both hand materials
+// A thick rubber hazmat glove: forearm + a darker folded-over cuff band +
+// a palm block + three finger nubs, all sharing one glove material so
+// applyViewModelSkin can recolor the whole hand with a single setHex.
+function buildGloveGroup(sideSign) {
+  if (!rubberGloveTex) rubberGloveTex = makeRubberGloveTexture();
+  const g = new THREE.Group();
+  const gloveMat = new THREE.MeshStandardMaterial({ map: rubberGloveTex, color: 0xebc828, roughness: 0.55, metalness: 0.05 });
+  const cuffMat = new THREE.MeshStandardMaterial({ color: 0x242420, roughness: 0.6 });
+
+  const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.095, 0.5, 10), gloveMat);
+  forearm.rotation.x = Math.PI / 2.3;
+  forearm.position.set(0, -0.06, 0.2);
+  g.add(forearm);
+
+  const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.09, 10), cuffMat);
+  cuff.rotation.x = Math.PI / 2.3;
+  cuff.position.set(0, -0.12, 0.38);
+  g.add(cuff);
+
+  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.09, 0.2), gloveMat);
+  palm.position.set(0, 0, -0.06);
+  g.add(palm);
+
+  for (let i = -1; i <= 1; i++) {
+    const finger = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.05, 0.17), gloveMat);
+    finger.position.set(i * 0.055 * sideSign, 0.01, -0.23);
+    finger.rotation.x = -0.12;
+    g.add(finger);
+  }
+
+  g.userData.gloveMat = gloveMat;
+  return g;
+}
 function buildViewModel() {
   viewModelGroup = new THREE.Group();
   camera.add(viewModelGroup);
-  const handGeo = new THREE.BoxGeometry(0.14, 0.14, 0.42);
-  const leftHand = new THREE.Mesh(handGeo, new THREE.MeshStandardMaterial({ color: 0xebc828 }));
-  leftHand.position.set(-0.22, -0.32, -0.55);
-  const rightHand = new THREE.Mesh(handGeo.clone(), new THREE.MeshStandardMaterial({ color: 0xebc828 }));
-  rightHand.position.set(0.22, -0.32, -0.55);
+  const leftHand = buildGloveGroup(-1);
+  leftHand.position.set(-0.24, -0.34, -0.5);
+  leftHand.rotation.y = 0.12;
+  const rightHand = buildGloveGroup(1);
+  rightHand.position.set(0.24, -0.34, -0.5);
+  rightHand.rotation.y = -0.12;
   viewModelGroup.add(leftHand, rightHand);
   viewModelGroup.userData.leftHand = leftHand;
   viewModelGroup.userData.rightHand = rightHand;
@@ -463,8 +548,8 @@ function applyViewModelSkin() {
   const def = mode === 'monster'
     ? (MONSTER_BY_ID[save.equippedMonsterSkin] || MONSTER_SKINS[0])
     : (HAZMAT_BY_ID[save.equippedHazmatSkin] || HAZMAT_SKINS[0]);
-  viewModelGroup.userData.leftHand.material.color.setHex(def.color);
-  viewModelGroup.userData.rightHand.material.color.setHex(def.color);
+  viewModelGroup.userData.leftHand.userData.gloveMat.color.setHex(def.color);
+  viewModelGroup.userData.rightHand.userData.gloveMat.color.setHex(def.color);
 }
 
 /* ================= character meshes ================= */
@@ -689,6 +774,47 @@ document.addEventListener('mousemove', (e) => {
   if (isLocked() || dragLooking) applyLookDelta(e.movementX, e.movementY);
 });
 
+/* ---- jump / double-jump dive ---- */
+// Jump #1 is a normal vertical hop. Jump #2, taken while still airborne,
+// is a "dive" instead -- a forward lunge with an immediate downward arc
+// rather than more height -- followed by a 3s cooldown (from the moment
+// the dive is triggered) before the player can jump again at all.
+const JUMP_SPEED = 4.2;
+const GRAVITY = 14;
+const DIVE_FORWARD_SPEED = 9;
+const DIVE_DOWNWARD_BOOST = 2.5;
+const DIVE_COOLDOWN_MS = 3000;
+let verticalVelocity = 0;
+let jumpCount = 0; // 0 = grounded, 1 = single jump used (airborne), 2 = dove (airborne)
+let diveVelX = 0, diveVelZ = 0;
+let diveCooldownUntil = 0;
+
+function resetJumpState() {
+  verticalVelocity = 0; jumpCount = 0; diveVelX = 0; diveVelZ = 0;
+}
+function tryJump() {
+  if (!isPlayingNow()) return;
+  const now = Date.now();
+  if (jumpCount === 0) {
+    verticalVelocity = JUMP_SPEED;
+    jumpCount = 1;
+  } else if (jumpCount === 1 && now >= diveCooldownUntil) {
+    let mx = 0, mz = 0;
+    if (keys.w) mz -= 1;
+    if (keys.s) mz += 1;
+    if (keys.a) mx -= 1;
+    if (keys.d) mx += 1;
+    if (!mx && !mz) mz = -1; // no movement keys held -- dive straight ahead
+    const len = Math.hypot(mx, mz); mx /= len; mz /= len;
+    const s = Math.sin(yaw), c = Math.cos(yaw);
+    diveVelX = (mx * c + mz * s) * DIVE_FORWARD_SPEED;
+    diveVelZ = (-mx * s + mz * c) * DIVE_FORWARD_SPEED;
+    verticalVelocity = -DIVE_DOWNWARD_BOOST;
+    jumpCount = 2;
+    diveCooldownUntil = now + DIVE_COOLDOWN_MS;
+  }
+}
+
 function movePlayer(dt) {
   const speed = mode === 'monster' ? MONSTER_SPEED : (keys.shift ? RUN_SPEED : WALK_SPEED);
   let mx = 0, mz = 0;
@@ -704,6 +830,26 @@ function movePlayer(dt) {
     if (!isBlocked(stepX, camera.position.z)) camera.position.x = stepX;
     const stepZ = camera.position.z + wz * speed * dt;
     if (!isBlocked(camera.position.x, stepZ)) camera.position.z = stepZ;
+  }
+
+  if (diveVelX || diveVelZ) {
+    const stepX = camera.position.x + diveVelX * dt;
+    if (!isBlocked(stepX, camera.position.z)) camera.position.x = stepX; else diveVelX = 0;
+    const stepZ = camera.position.z + diveVelZ * dt;
+    if (!isBlocked(camera.position.x, stepZ)) camera.position.z = stepZ; else diveVelZ = 0;
+    const decay = Math.max(0, 1 - dt * 3.5);
+    diveVelX *= decay; diveVelZ *= decay;
+    if (Math.hypot(diveVelX, diveVelZ) < 0.05) { diveVelX = 0; diveVelZ = 0; }
+  }
+
+  if (jumpCount > 0 || camera.position.y > EYE_H) {
+    verticalVelocity -= GRAVITY * dt;
+    camera.position.y += verticalVelocity * dt;
+    if (camera.position.y <= EYE_H) {
+      camera.position.y = EYE_H;
+      verticalVelocity = 0;
+      jumpCount = 0;
+    }
   }
 }
 
@@ -721,6 +867,11 @@ document.addEventListener('pointerlockchange', () => {
   else if (gameStarted && !controlsLocked && shopModal.hidden && mapConsoleModal.hidden && editorScreenEl.hidden) blocker.style.display = 'flex';
 });
 
+function isPlayingNow() {
+  return gameStarted && !controlsLocked && blocker.style.display === 'none'
+    && shopModal.hidden && mapConsoleModal.hidden && editorScreenEl.hidden;
+}
+
 document.addEventListener('keydown', (e) => {
   switch (e.code) {
     case 'KeyW': keys.w = true; break;
@@ -729,6 +880,7 @@ document.addEventListener('keydown', (e) => {
     case 'KeyD': keys.d = true; break;
     case 'ShiftLeft': case 'ShiftRight': keys.shift = true; break;
     case 'KeyE': tryInteract(); break;
+    case 'Space': e.preventDefault(); tryJump(); break;
   }
 });
 document.addEventListener('keyup', (e) => {
@@ -771,7 +923,7 @@ function buildMapEntryDoor(x, z, color, hint, onInteract) {
   const light = new THREE.PointLight(color, 1.2, 7);
   light.position.set(x, height / 2, z + 1.2);
   lobbyGroup.add(light);
-  interactables.push({ position: new THREE.Vector3(x, height / 2, z), radius: 3.2, hint, onInteract });
+  interactables.push({ position: new THREE.Vector3(x, height / 2, z), radius: 3.2, hint, onInteract, isMapDoor: true });
 }
 
 function buildLobby() {
@@ -922,9 +1074,11 @@ function buildFacility(mapData) {
   BASE_Z = FACILITY_CENTER.z - (CELL_SIZE * GRID_H) / 2;
 
   const spanX = CELL_SIZE * GRID_W, spanZ = CELL_SIZE * GRID_H;
-  const floorTex = makeFloorTexture('#35353a', 4);
+  const floorTex = makeFloorTexture('#2e2e32', 4);
   floorTex.repeat.set((spanX + 4) / 4, (spanZ + 4) / 4);
-  const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.95 });
+  // Lower roughness + a touch of metalness than the lobby floor -- a damp,
+  // faintly reflective sheen under the facility's point lights.
+  const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.38, metalness: 0.1 });
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(spanX + 4, spanZ + 4), floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(FACILITY_CENTER.x, 0, FACILITY_CENTER.z);
@@ -1052,6 +1206,61 @@ function buildFacility(mapData) {
       }
     }
   }
+
+  // Author-placed lights + decor (map.lights / map.decor, built in the 2D
+  // editor), layered on top of the random ambient fixtures above.
+  for (const l of mapData.lights || []) {
+    const { x: lx, z: lz } = cellCenter(l.x, l.y);
+    const intensity = l.intensity != null ? l.intensity : 1.2;
+    const light = new THREE.PointLight(new THREE.Color(l.color || '#fff4d2').getHex(), intensity, 14);
+    light.position.set(lx, WALL_HEIGHT - 0.5, lz);
+    facilityGroup.add(light);
+    facilityLights.push({ light, base: intensity, seed: Math.random() * 100 });
+  }
+  const decorBarrelMat = new THREE.MeshStandardMaterial({ color: 0x782819, roughness: 0.6, metalness: 0.3 });
+  const worklightLegMat = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: 0.6, metalness: 0.5 });
+  const worklightPanelMat = new THREE.MeshStandardMaterial({ color: 0xfff6d8, emissive: 0xfff6d8, emissiveIntensity: 1.6, roughness: 0.4 });
+  for (const d of mapData.decor || []) {
+    const { x: dx, z: dz } = cellCenter(d.x, d.y);
+    if (d.type === 'barrel') {
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 1.4, 14), decorBarrelMat);
+      barrel.position.set(dx, 0.7, dz);
+      barrel.castShadow = true; barrel.receiveShadow = true;
+      facilityGroup.add(barrel);
+      facilityColliders.push({ minX: dx - 0.9, maxX: dx + 0.9, minZ: dz - 0.9, maxZ: dz + 0.9 });
+    } else if (d.type === 'worklight') {
+      // A tripod work light -- three splayed legs + a glowing twin-panel
+      // head, plus an actual point light so it lights up the corridor.
+      const standHeight = 1.7;
+      const tripod = new THREE.Group();
+      for (let i = 0; i < 3; i++) {
+        const angle = (i / 3) * Math.PI * 2;
+        const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.03, standHeight, 6), worklightLegMat);
+        leg.position.set(Math.cos(angle) * 0.22, standHeight / 2, Math.sin(angle) * 0.22);
+        leg.rotation.z = Math.cos(angle) * 0.22;
+        leg.rotation.x = Math.sin(angle) * -0.22;
+        leg.castShadow = true;
+        tripod.add(leg);
+      }
+      const head = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.3, 0.14), worklightPanelMat);
+      head.position.set(0, standHeight, 0);
+      tripod.add(head);
+      tripod.position.set(dx, 0, dz);
+      facilityGroup.add(tripod);
+      const wl = new THREE.PointLight(0xfff6d8, 1.6, 16);
+      wl.position.set(dx, standHeight, dz);
+      facilityGroup.add(wl);
+      facilityLights.push({ light: wl, base: 1.6, seed: Math.random() * 100 });
+      facilityColliders.push({ minX: dx - 0.3, maxX: dx + 0.3, minZ: dz - 0.3, maxZ: dz + 0.3 });
+    } else { // 'crate', and any unrecognized future decor type as a safe default
+      const size = 1.0;
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), crateMat);
+      crate.position.set(dx, size / 2, dz);
+      crate.castShadow = true; crate.receiveShadow = true;
+      facilityGroup.add(crate);
+      facilityColliders.push({ minX: dx - size / 2, maxX: dx + size / 2, minZ: dz - size / 2, maxZ: dz + size / 2 });
+    }
+  }
 }
 
 function closeDoor(door) {
@@ -1131,6 +1340,7 @@ const WAYPOINT_ARRIVE_DIST = 0.6;
 const DOOR_CLOSE_ALERT_RADIUS = 10;
 const SURVIVOR_WIN_REWARD = 10;
 const MONSTER_WIN_REWARD = 20;
+const LOBBY_COOLDOWN_MS = 30000;
 
 let mode = null; // 'survivor' | 'monster' | null (in the lobby)
 let roundActive = false;
@@ -1139,6 +1349,7 @@ let monster = null;
 let bots = [];
 let survivorsLeft = 0;
 let currentMapData = null;
+let lobbyCooldownUntil = 0; // Date.now() timestamp; map doors/Play buttons are locked until this passes
 
 // What survivor bots flee FROM: the AI monster's cell in Survivor Mode
 // (the player isn't the threat there), the player's own cell in Monster
@@ -1235,13 +1446,24 @@ function eliminateBot(bot) {
 const matchTimerEl = document.getElementById('match-timer');
 const matchStatusEl = document.getElementById('match-status');
 const survivorsLeftEl = document.getElementById('survivors-left');
+const maskOverlayEl = document.getElementById('mask-overlay');
 function formatTime(totalSeconds) {
   const s = Math.max(0, Math.ceil(totalSeconds));
   const m = Math.floor(s / 60), sec = s % 60;
   return m + ':' + String(sec).padStart(2, '0');
 }
 function updateMatchHud() {
-  if (!roundActive) { matchTimerEl.textContent = ''; matchStatusEl.textContent = ''; survivorsLeftEl.textContent = ''; return; }
+  if (!roundActive) {
+    const cooldownLeft = lobbyCooldownUntil - Date.now();
+    if (currentArea === 'lobby' && cooldownLeft > 0) {
+      matchTimerEl.textContent = formatTime(cooldownLeft / 1000);
+      matchStatusEl.textContent = 'NEXT ROUND AVAILABLE IN';
+      survivorsLeftEl.textContent = '';
+    } else {
+      matchTimerEl.textContent = ''; matchStatusEl.textContent = ''; survivorsLeftEl.textContent = '';
+    }
+    return;
+  }
   matchTimerEl.textContent = formatTime(roundTimeLeft);
   matchStatusEl.textContent = mode === 'survivor' ? 'SURVIVE THE MONSTER' : 'HUNT THE SURVIVORS';
   survivorsLeftEl.textContent = bots.length > 0
@@ -1300,6 +1522,7 @@ function playTransition(setupFn, title, subtitle) {
 /* ================= round start/end ================= */
 
 function enterMap(mapData) {
+  if (Date.now() < lobbyCooldownUntil) return; // locked out during the post-round cooldown
   const role = K.pickRole(save.lobbySize);
   if (role === 'monster') startMonsterRound(mapData);
   else startSurvivorRound(mapData);
@@ -1315,6 +1538,7 @@ function startSurvivorRound(mapData) {
     const spawn = cellCenter(spawnCell[0], spawnCell[1]);
     camera.position.set(spawn.x, EYE_H, spawn.z);
     yaw = 0; pitch = 0; camera.rotation.set(pitch, yaw, 0, 'YXZ');
+    resetJumpState();
 
     const skinDef = pickRandomUnlockedMonsterSkin();
     const monsterCell = randomSpawnCell(mapData.monsterSpawns, [GRID_W - 1, GRID_H - 1]);
@@ -1339,6 +1563,7 @@ function startSurvivorRound(mapData) {
     roundActive = true;
     applyViewModelSkin();
     updateMatchHud();
+    maskOverlayEl.hidden = false; // the hazmat suit's gas-mask lens -- Survivor Mode only
   }, 'SURVIVOR MODE', 'Survive 5 minutes. Close doors to slow it down.');
 }
 
@@ -1352,6 +1577,7 @@ function startMonsterRound(mapData) {
     const spawn = cellCenter(spawnCell[0], spawnCell[1]);
     camera.position.set(spawn.x, EYE_H, spawn.z);
     yaw = 0; pitch = 0; camera.rotation.set(pitch, yaw, 0, 'YXZ');
+    resetJumpState();
 
     monster = null; // the player IS the monster in this mode -- no AI monster object
 
@@ -1371,6 +1597,7 @@ function startMonsterRound(mapData) {
     roundActive = true;
     applyViewModelSkin();
     updateMatchHud();
+    maskOverlayEl.hidden = true; // the monster doesn't wear a gas mask
   }, 'MONSTER MODE', 'Catch every survivor before time runs out.');
 }
 
@@ -1382,11 +1609,14 @@ function returnToLobby() {
   if (monster) { facilityGroup.remove(monster.group); monster = null; }
   for (const bot of bots) if (bot.alive) facilityGroup.remove(bot.group);
   bots = [];
+  lobbyCooldownUntil = Date.now() + LOBBY_COOLDOWN_MS;
   const spawn = lobbySpawnPoint();
   camera.position.copy(spawn);
   yaw = 0; pitch = 0; camera.rotation.set(pitch, yaw, 0, 'YXZ');
+  resetJumpState();
   applyViewModelSkin();
   updateMatchHud();
+  maskOverlayEl.hidden = true;
 }
 
 function endRound(won) {
@@ -1426,6 +1656,7 @@ function tryInteract() {
 
 const interactHint = document.getElementById('interact-hint');
 let last = performance.now();
+let lastConsoleCooldownRefresh = 0;
 function animate() {
   requestAnimationFrame(animate);
   const now = performance.now();
@@ -1433,16 +1664,28 @@ function animate() {
   last = now;
   const nowSec = now / 1000;
 
-  const playing = gameStarted && !controlsLocked && blocker.style.display === 'none'
-    && shopModal.hidden && mapConsoleModal.hidden && editorScreenEl.hidden;
+  // Keep the Map Console's Play buttons (disabled label + countdown) live
+  // while it's left open during the post-round cooldown.
+  if (!mapConsoleModal.hidden && now - lastConsoleCooldownRefresh > 1000) {
+    lastConsoleCooldownRefresh = now;
+    refreshMapConsoleList();
+  }
+
+  const playing = isPlayingNow();
 
   if (playing) {
     movePlayer(dt);
 
     let hintText = null;
     if (currentArea === 'lobby') {
+      const cooldownLeft = lobbyCooldownUntil - Date.now();
       for (const it of interactables) {
-        if (distanceXZ(camera.position, it.position) < it.radius) { hintText = it.hint; break; }
+        if (distanceXZ(camera.position, it.position) < it.radius) {
+          hintText = (it.isMapDoor && cooldownLeft > 0)
+            ? 'Locked -- next round in ' + Math.ceil(cooldownLeft / 1000) + 's'
+            : it.hint;
+          break;
+        }
       }
     } else if (currentArea === 'facility') {
       for (const door of doors) {
@@ -1485,6 +1728,8 @@ function animate() {
     }
     if (roundActive && roundTimeLeft <= 0) endRound(mode === 'survivor');
     if (roundActive) updateMatchHud();
+  } else if (currentArea === 'lobby') {
+    updateMatchHud(); // ticks the post-round cooldown countdown
   }
 
   renderer.render(scene, camera);
