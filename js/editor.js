@@ -44,7 +44,7 @@
   const toolHintEl = document.getElementById('ed-tool-hint');
   const toolButtons = Array.prototype.slice.call(document.querySelectorAll('.ed-tool'));
 
-  let currentMap = K.createEmptyMap(5, 5, 'Untitled Map');
+  let currentMap = K.createEmptyMap(20, 20, 'Untitled Map');
   let currentTool = 'walls';
   let hoverCell = null;
   let onCloseCallback = null;
@@ -272,7 +272,7 @@
 
   newBtn.addEventListener('click', () => {
     if (!window.confirm('Start a new blank map? Unsaved changes to the current one will be lost.')) return;
-    currentMap = K.createEmptyMap(5, 5, 'Untitled Map');
+    currentMap = K.createEmptyMap(20, 20, 'Untitled Map');
     syncInputsFromMap();
     render();
     showMessage();
@@ -342,7 +342,7 @@
     if (!window.confirm('Delete "' + currentMap.name + '" permanently?')) return;
     K.deleteMap(window.localStorage, currentMap.id);
     refreshLoadDropdown();
-    currentMap = K.createEmptyMap(5, 5, 'Untitled Map');
+    currentMap = K.createEmptyMap(20, 20, 'Untitled Map');
     syncInputsFromMap();
     render();
     showMessage('Deleted.');
@@ -352,7 +352,7 @@
 
   function openEditor(mapId, onClose) {
     onCloseCallback = onClose || null;
-    currentMap = mapId ? (K.getMap(window.localStorage, mapId) || K.createEmptyMap(5, 5, 'Untitled Map')) : K.createEmptyMap(5, 5, 'Untitled Map');
+    currentMap = mapId ? (K.getMap(window.localStorage, mapId) || K.createEmptyMap(20, 20, 'Untitled Map')) : K.createEmptyMap(20, 20, 'Untitled Map');
     syncInputsFromMap();
     refreshLoadDropdown();
     setTool('walls');

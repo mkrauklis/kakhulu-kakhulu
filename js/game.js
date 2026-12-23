@@ -1173,6 +1173,16 @@ function buildFacility(mapData) {
   const crateMat = new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 1 });
   const fixtureMat = new THREE.MeshStandardMaterial({ color: 0xfff0c8, emissive: 0xfff0c8, emissiveIntensity: 1.2, roughness: 0.6 });
   const pipeMat = new THREE.MeshStandardMaterial({ color: 0x484c50, roughness: 0.5, metalness: 0.7 });
+  // Fixture meshes are scattered at a flat 60%-per-cell rate regardless of
+  // map size, but only a capped, evenly-thinned subset of them also gets a
+  // real THREE.PointLight -- on a 20x20 map that's ~240 fixtures, and
+  // giving every one a real light measurably broke rendering (confirmed:
+  // "FRAGMENT shader uniforms count exceeds MAX_FRAGMENT_UNIFORM_VECTORS
+  // (1024)" at ~250 simultaneous point lights). Unlit fixtures still read
+  // as lit thanks to their own emissive material, just don't cast light.
+  const MAX_AMBIENT_FIXTURE_LIGHTS = 40;
+  const expectedFixtures = GRID_W * GRID_H * 0.6;
+  const fixtureLightChance = Math.min(1, MAX_AMBIENT_FIXTURE_LIGHTS / Math.max(1, expectedFixtures));
   for (let x = 0; x < GRID_W; x++) {
     for (let y = 0; y < GRID_H; y++) {
       const { x: cx, z: cz } = cellCenter(x, y);
@@ -1180,10 +1190,12 @@ function buildFacility(mapData) {
         const fixture = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.12, 0.3), fixtureMat);
         fixture.position.set(cx, WALL_HEIGHT - 0.08, cz);
         facilityGroup.add(fixture);
-        const light = new THREE.PointLight(0xfff0c8, 1.1, 14);
-        light.position.set(cx, WALL_HEIGHT - 0.5, cz);
-        facilityGroup.add(light);
-        facilityLights.push({ light, base: 1.1, seed: Math.random() * 100 });
+        if (Math.random() < fixtureLightChance) {
+          const light = new THREE.PointLight(0xfff0c8, 1.1, 14);
+          light.position.set(cx, WALL_HEIGHT - 0.5, cz);
+          facilityGroup.add(light);
+          facilityLights.push({ light, base: 1.1, seed: Math.random() * 100 });
+        }
       }
       if (Math.random() < 0.55) {
         const alongX = Math.random() < 0.5;

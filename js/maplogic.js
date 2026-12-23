@@ -34,7 +34,7 @@
   const DEFAULT_LIGHT_COLOR = '#fff4d2';
   const DEFAULT_LIGHT_INTENSITY = 1.2;
   const MAPS_STORAGE_KEY = 'kakhuluKakhulu_maps_v1';
-  const MIN_SIZE = 2, MAX_SIZE = 12;
+  const MIN_SIZE = 2, MAX_SIZE = 20;
 
   function clamp(n, lo, hi) { return Math.max(lo, Math.min(hi, n)); }
 
