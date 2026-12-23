@@ -1,134 +1,165 @@
 # Kakhulu Kakhulu
 
-A 3D Roblox obby (obstacle course). A grey baseplate, a 3x3 difficulty
-board near spawn, and nine stages of increasing difficulty running off
-into the distance:
+A scripted Roblox asymmetric horror-survival game: everyone starts as a
+hazmat-suited worker in a lobby, one player is picked as the monster each
+round, and survivors try to last 5 minutes inside a maze-like facility by
+hiding, running, and slamming doors shut behind them.
 
-1. Easy
-2. Medium
-3. Hard
-4. Difficult
-5. Way Dificil
-6. Extra Difficult
-7. Bridge to Insanity
-8. Mental
-9. YNNACNU
+**Known limitation up front:** none of this has been visually playtested
+in actual Roblox Studio (no Studio available in this environment) -- it
+was written carefully and self-reviewed for logic bugs, but a real
+in-Studio pass is the next step before this is "done." See **Known
+limitations** at the bottom for specifics.
 
-Five hidden secrets scattered around the map award real Roblox badges
-when found. One of them, "Pixelation" (rated Bridge to Insanity), isn't
-something you walk into at all -- it's a single tiny black pixel hidden
-somewhere up in the sky, and you have to actually spot it and click it.
+## What's built
 
-This is a scripted project, not a `.rbxl` file -- the whole map (baseplate,
-board, all nine stages, checkpoints, hazards, secrets) is **built by a
-script at server startup**, not hand-placed. That's deliberate: it means
-the entire level lives in version control as readable code, and it's
-trivial to retune (change a gap distance, a platform size, a hazard type)
-without digging through hundreds of hand-placed parts in Studio.
+- **Lobby** (`LobbyBuilder.server.lua`) -- a big room (~courtroom-sized)
+  with red rusty barrels scattered around, 12 spawn points, and a shop
+  kiosk. Everyone starts and returns here between rounds.
+- **Facility** (`FacilityBuilder.server.lua`) -- a randomized 5x5 maze
+  (recursive-backtracker algorithm, regenerates every server start) with
+  corridors, scattered debris, flickering lights, and a void kill-plane
+  underneath as a safety net.
+- **Closable doors** (`DoorSystem.server.lua`) -- about a third of the
+  maze's openings get a sliding door instead of a plain gap. Trigger its
+  ProximityPrompt to slam it shut: stays closed 5 seconds, slides back
+  open, then a 10 second cooldown before it can be closed again.
+- **Round loop** (`GameManager.server.lua`) -- picks a random connected
+  player as the monster each round (slightly faster, `WalkSpeed` 19 vs the
+  base 16), fills remaining survivor slots with bots up to 4 total,
+  teleports everyone into the facility, runs a 5-minute timer with
+  distance-based catch detection, pays out currency, and returns everyone
+  to the lobby for a 10-second intermission.
+- **Survivor bots** (`BotManager.server.lua`) -- blank R15 NPC rigs (no
+  asset IDs, so no network dependency) that flee the monster when within
+  40 studs, else wander randomly. Straight-line `Humanoid:MoveTo()`, not
+  real pathfinding -- see limitations.
+- **Hazmat appearance** (`HazmatAppearance.server.lua`) -- every
+  character's own avatar clothing is stripped and replaced with a tinted
+  suit, a dark full-face respirator visor with two filter canisters, and
+  a backpack oxygen tank, matching the reference "hazmat guy in a
+  facility" look. The tint color (and an optional seasonal hat) comes
+  from whichever hazmat skin is equipped.
+- **Monster appearance** (`MonsterAppearance.server.lua`) -- whichever
+  real player is picked as the monster gets their equipped monster skin
+  applied (body-scale changes, color/material tint, glowing eyes, and
+  horns/antlers/crest/mouth accessories depending on the skin), reverted
+  back to their normal hazmat look once the round ends.
+- **Currency & skin gacha** (`CurrencyAndShop.server.lua`) -- DataStore-
+  backed currency per player. Win a round as a survivor: +10. Win as the
+  monster: +20. Skins aren't picked directly -- paying 50 currency rolls
+  one random skin from a weighted rarity pool (separate pools for hazmat
+  and monster skins). Equipping an already-owned skin is free, from the
+  Wardrobe tab.
+- **Shop UI** (`ShopUI.client.lua`) -- opened via the lobby kiosk's
+  ProximityPrompt. Shop tab rolls (with live rarity odds shown); Wardrobe
+  tab equips anything already owned.
+- **Match HUD** (`MatchHud.client.lua`) -- the timer / "MATCH IN
+  PROGRESS" / "N Survivors Left" banner, driven by round-state broadcasts.
 
-## What's here
+## Skins
 
-```
-src/ServerScriptService/
-  MapBuilder.server.lua        -- builds the baseplate, board, all 9 stages, secrets
-  CheckpointHandler.server.lua -- respawn-at-last-checkpoint logic
-  SecretBadges.server.lua      -- awards a Roblox Badge per secret found
-default.project.json           -- Rojo project file
-```
+### Hazmat skins (worn as a survivor)
 
-## Getting it into Roblox Studio
+| Skin | Rarity | Roll weight |
+|---|---|---|
+| Usual Hazmat (starter, free) | Usual | 30 |
+| Unusual Hazmat | Unusual | 20 |
+| Interesting Hazmat | Interesting | 15 |
+| Fascinating Hazmat | Fascinating | 10 |
+| Magnificent Hazmat | Magnificent | 5 |
+| Immaculate Hazmat | Immaculate | 2.5 |
+| Santa Hazmat *(Christmas, gone after Jan 5 2027)* | Fascinating | 10 |
+| Elf Hazmat *(Christmas, gone after Jan 5 2027)* | Interesting | 15 |
 
-**If you use [Rojo](https://rojo.space/):**
+### Monster skins (worn when picked as the monster)
 
-```
-rojo serve
-```
+| Skin | Rarity | Roll weight |
+|---|---|---|
+| The Wretch (starter, free) -- gaunt, oversized skull, gaping mouth | Usual | 30 |
+| The Husk -- pale, tall, hollow-eyed | Unusual | 20 |
+| Xenohunter -- dark armored alien, cyan glow | Interesting | 15 |
+| Krampus *(Christmas, gone after Jan 5 2027)* -- horned, red-eyed | Interesting | 15 |
+| Yule Husk *(Christmas, gone after Jan 5 2027)* -- icy, antlered, blue glow | Unusual | 20 |
 
-then connect to it from the Rojo plugin inside Studio in a new/existing
-place, and the three scripts will sync into `ServerScriptService`
-automatically.
+Weights are relative, not percentages that need to add to 100 -- a roll
+picks a point in `[0, pool's total weight)` and walks the cumulative sum.
+A skin's odds are `weight / (sum of weights of every skin currently
+available in that pool)`, which is exactly what the Shop tab displays
+live.
 
-**If you don't use Rojo:** it's three plain scripts, so just copy them in
-by hand:
+Christmas skins are never taken away once unlocked -- `expiresAt` (Jan 5
+2027, interpreted as UTC by `os.time`) only removes them from future
+rolls, checked fresh on every roll in `CurrencyAndShop.server.lua`'s
+`isAvailable()`/`rollFromPool()`.
 
-1. Open Roblox Studio, create (or open) a place.
-2. In the Explorer, right-click **ServerScriptService** -> Insert Object
-   -> **Script**, and do this three times, naming them `MapBuilder`,
-   `CheckpointHandler`, and `SecretBadges`.
-3. Open each file under `src/ServerScriptService/` in this repo and paste
-   its contents into the matching Script.
-4. Press **Play**. The map builds itself the moment the server starts.
+## Setup
 
-## Setting up the 5 secret badges
+### Option A: Rojo (recommended)
 
-`SecretBadges.server.lua` can't create real Roblox Badges for you --
-that has to happen on Roblox's own site, tied to your actual game:
+1. Install [Rojo](https://rojo.space/) (VS Code extension or CLI) and the
+   matching Roblox Studio plugin.
+2. Open this folder, run `rojo serve`, connect from Studio's Rojo plugin.
+   `default.project.json` maps `src/ServerScriptService` and
+   `src/StarterPlayer/StarterPlayerScripts` into the right services.
 
-1. Publish the place at least once (badges need a real game/universe to
-   belong to).
-2. Go to the [Creator Dashboard](https://create.roblox.com/dashboard) ->
-   your experience -> **Badges** -> **Create a Badge**. Do this 5 times
-   (one per secret), with whatever names/icons/descriptions you want.
-3. Each badge's numeric ID is shown on its page. Paste the 5 IDs into
-   `SECRET_BADGE_IDS` at the top of `SecretBadges.server.lua`, replacing
-   the `0` placeholders.
-4. In Studio, turn on **Enable Studio Access to API Services** (Home tab
-   -> Game Settings -> Security) so BadgeService calls work while
-   playtesting, not just once actually published.
+### Option B: Manual copy-paste into Studio
 
-Until real IDs are in place, finding a secret just prints a warning in
-the server output instead of silently pretending to award a badge that
-doesn't exist.
+1. Create a `Script` under `ServerScriptService` for each `.server.lua`
+   file in `src/ServerScriptService/`, named to match, and paste its
+   contents in.
+2. Create a `LocalScript` under `StarterPlayer > StarterPlayerScripts`
+   for each `.client.lua` file in `src/StarterPlayer/StarterPlayerScripts/`,
+   named to match, and paste its contents in.
+3. Nothing else needs manual setup -- remotes, the lobby, the facility,
+   and every door are all built by the scripts themselves at server
+   start.
 
-## About the secret placements
+### Enabling DataStores (currency persistence)
 
-Secrets 2 through 5 in `MapBuilder.server.lua` (a detour off Easy, a
-ground-level spot below where the course has climbed overhead, another
-ground-level detour past the harder middle stretch, and a small jump off
-to the side right near the end) are a starting point, not a finished
-puzzle design -- there's no way to verify from outside Studio whether a
-given spot actually *reads* as hidden-but-findable once you can see and
-move through the real 3D space. Once you're in there, feel free to
-relocate or better-disguise any of them (behind a wall, inside a prop,
-under a trapdoor) while keeping each part's `Secret<N>` CollectionService
-tag so `SecretBadges.server.lua` still finds it.
+Currency and skins are saved via `DataStoreService`. In Studio, enable
+**Game Settings > Security > Enable Studio Access to API Services** (or
+just publish the game -- DataStores work automatically once live).
+Without this, currency still works for the session but won't be saved
+between test runs (`GetAsync`/`SetAsync` calls fail silently via `pcall`
+and fall back to a fresh 0-currency profile).
 
-Secret 1, "Pixelation," works differently: it's a non-collidable 0.4-stud
-black part placed at a random spot high in the sky (`buildSkyPixelSecret`
-in `MapBuilder.server.lua`), picked up by a `ClickDetector` instead of
-`Touched` since there's nothing to walk into. Its exact spot re-rolls
-every time the map rebuilds (every server start) -- if that's not what
-you want (e.g. you'd rather it sit at one fixed, chosen spot), swap the
-three `math.random(...)` calls in `buildSkyPixelSecret` for fixed
-numbers. Same caveat as the others: whether a 0.4-stud dot is actually
-findable-but-not-impossible against the real default sky can only be
-judged by eye in Studio.
+## Tuning
 
-## Tuning the course
-
-Every stage's shape comes from one table at the top of
-`MapBuilder.server.lua`:
-
-```lua
-local DIFFICULTIES = {
-  { name = "EASY", color = ..., platformSize = 6, gap = 4, count = 6, hazard = "none" },
-  ...
-}
-```
-
-`platformSize` shrinks and `gap` grows as the tiers get harder;
-`hazard` picks which behavior applies (`none`, `slowMover`, `fastMover`,
-`disappear`, `spinner`, `narrowBridge`, `strobe`, `chaos` -- see
-`applyHazard()`). Add a hazard type, change a count, or reorder the
-table and the whole course regenerates accordingly next Play.
+- **Round length / intermission**: `ROUND_DURATION` / `INTERMISSION_DURATION`
+  in `GameManager.server.lua`.
+- **Monster speed edge**: `MONSTER_WALKSPEED` vs `BASE_WALKSPEED` in the
+  same file (currently 19 vs 16 -- about 19% faster).
+- **Door timing**: `CLOSED_DURATION` / `COOLDOWN_DURATION` in
+  `DoorSystem.server.lua` (currently 5s closed / 10s cooldown, as specced).
+- **Maze size / door frequency**: `GRID`, `CELL_SIZE`, `DOOR_CHANCE` in
+  `FacilityBuilder.server.lua`.
+- **Survivor bot count**: `TARGET_SURVIVOR_COUNT` in `GameManager.server.lua`.
+- **Roll price / rarity weights**: `ROLL_PRICE` and each skin's `weight`
+  in `CurrencyAndShop.server.lua` / `MonsterAppearance.server.lua`.
 
 ## Known limitations
 
-This was built and reviewed as code only -- there's no Roblox Studio
-available in the environment it was written in, so none of this has
-been visually playtested yet. Expect to need a pass in Studio for things
-like exact jump distances feeling right, hazard timings, and whether the
-secrets are actually find-able. The Lua API usage (BadgeService,
-CollectionService, TweenService, checkpoint/respawn flow) follows the
-documented, current Roblox APIs, but "compiles" isn't the same as
-"plays well" for a course like this.
+- **Not yet playtested in Studio.** Every script was carefully
+  self-reviewed (including a pass specifically hunting for logic bugs,
+  not just syntax) but none of it has actually been run in the real
+  engine. Expect some amount of in-Studio polish/debugging before this
+  plays well.
+- **Bot AI is simple.** Bots flee/wander via straight-line
+  `Humanoid:MoveTo()`, not `PathfindingService` -- a bot can get stuck on
+  a wall corner it would need to path around. Fine for testing the round
+  loop solo; a real pathfinding pass would make bots feel much smarter.
+- **Monster is always a real player.** If only one real player is
+  connected, they'll be the monster every round (there's no one else to
+  rotate the role to) -- bots never become the monster.
+- **A survivor leaving mid-round isn't specially handled.** The round
+  loop guards against `nil` characters/HumanoidRootParts everywhere it
+  touches a player, so it shouldn't error, but there's no explicit
+  "replace a disconnected survivor" logic.
+- **Catch detection is a 6-stud distance check every 0.3 seconds**, not a
+  touch/hitbox event -- simple and robust, but a fast-moving catch right
+  at the edge of that radius could feel slightly inconsistent. Tune
+  `CATCH_RADIUS`/`STEP` in `GameManager.server.lua` if it feels off.
+- **No Lua interpreter/linter was available in this environment** (no
+  `luacheck`/`lua5.1`), so every file was manually read through for
+  syntax and Roblox API correctness rather than executed.

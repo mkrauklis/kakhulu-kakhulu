@@ -1,18 +1,14 @@
 {
-  "name": "Kakhulu Kakhulu",
-  "tree": {
-    "$className": "DataModel",
-    "ServerScriptService": {
-      "$className": "ServerScriptService",
-      "MapBuilder": {
-        "$path": "src/ServerScriptService/MapBuilder.server.lua"
-      },
-      "CheckpointHandler": {
-        "$path": "src/ServerScriptService/CheckpointHandler.server.lua"
-      },
-      "SecretBadges": {
-        "$path": "src/ServerScriptService/SecretBadges.server.lua"
-      }
-    }
-  }
+	"name": "kakhulu-kakhulu",
+	"tree": {
+		"$className": "DataModel",
+		"ServerScriptService": {
+			"$path": "src/ServerScriptService"
+		},
+		"StarterPlayer": {
+			"StarterPlayerScripts": {
+				"$path": "src/StarterPlayer/StarterPlayerScripts"
+			}
+		}
+	}
 }
