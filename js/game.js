@@ -21,6 +21,7 @@
 
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { mergeBufferGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 function boot() {
 
@@ -1569,33 +1570,49 @@ function buildFacility(mapData) {
 
   const wallMat = makePbrMaterial('concrete_block_wall', CELL_SIZE / 2.2, WALL_HEIGHT / 2.2, { roughness: 0.95 });
   const baseboardMat = new THREE.MeshStandardMaterial({ color: 0x1c1b19, roughness: 0.4, metalness: 0.2 });
+  // Wall segments and baseboards are collected here and merged into just
+  // two meshes total (see the mergeBufferGeometries() calls below, right
+  // after both edge loops finish) instead of two THREE.Mesh objects per
+  // segment -- a 20x20 facility has 400+ wall segments, and one draw call
+  // (plus GPU upload) per segment was the single biggest contributor to
+  // the facility-entry freeze this whole pass fixes. Every segment is the
+  // same shared material either way, so merging is visually identical.
+  const wallGeos = [];
+  const baseboardGeos = [];
   function buildWallSegment(cx, cz, orientation) {
     const sizeX = orientation === 'vertical' ? WALL_THICKNESS : CELL_SIZE;
     const sizeZ = orientation === 'vertical' ? CELL_SIZE : WALL_THICKNESS;
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(sizeX, WALL_HEIGHT, sizeZ), wallMat);
-    mesh.position.set(cx, WALL_HEIGHT / 2, cz);
-    mesh.castShadow = true; mesh.receiveShadow = true;
-    facilityGroup.add(mesh);
-    const baseboard = new THREE.Mesh(new THREE.BoxGeometry(sizeX + 0.04, 0.26, sizeZ + 0.04), baseboardMat);
-    baseboard.position.set(cx, 0.13, cz);
-    facilityGroup.add(baseboard);
+    const wallGeo = new THREE.BoxGeometry(sizeX, WALL_HEIGHT, sizeZ);
+    wallGeo.translate(cx, WALL_HEIGHT / 2, cz);
+    wallGeos.push(wallGeo);
+    const baseboardGeo = new THREE.BoxGeometry(sizeX + 0.04, 0.26, sizeZ + 0.04);
+    baseboardGeo.translate(cx, 0.13, cz);
+    baseboardGeos.push(baseboardGeo);
     facilityColliders.push({ minX: cx - sizeX / 2, maxX: cx + sizeX / 2, minZ: cz - sizeZ / 2, maxZ: cz + sizeZ / 2 });
   }
-  const doorTex = makeHazardStripeTexture();
+  // Every door in a given map shares the exact same spanLength/WALL_HEIGHT
+  // (both are constants here, not per-cell), so the hazard-stripe texture
+  // and panel material only need to be built once and reused -- a 20x20
+  // map has well over a hundred doors, and cloning a fresh texture plus
+  // compiling a brand-new material for each one (the old per-door code)
+  // was a major contributor to the facility-entry freeze this replaces.
+  const doorSpanLength = CELL_SIZE - 0.6;
+  const sharedDoorTex = makeHazardStripeTexture();
+  sharedDoorTex.repeat.set(doorSpanLength / 2.4, (WALL_HEIGHT - 0.3) / 2.4);
+  sharedDoorTex.needsUpdate = true;
+  const sharedDoorPanelMat = new THREE.MeshStandardMaterial({ map: sharedDoorTex, roughness: 0.55, metalness: 0.4 });
   function buildDoor(cx, cz, orientation) {
-    const spanLength = CELL_SIZE - 0.6;
+    const spanLength = doorSpanLength;
     const sizeX = orientation === 'vertical' ? WALL_THICKNESS : spanLength;
     const sizeZ = orientation === 'vertical' ? spanLength : WALL_THICKNESS;
-    let doorGroup;
-    if (isMines) {
-      doorGroup = buildGateDoor(orientation, spanLength, WALL_HEIGHT);
-    } else {
-      const tex = doorTex.clone();
-      tex.needsUpdate = true;
-      tex.repeat.set(spanLength / 2.4, (WALL_HEIGHT - 0.3) / 2.4);
-      const panelMaterial = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55, metalness: 0.4 });
-      doorGroup = buildComposedDoor(orientation, spanLength, WALL_HEIGHT, panelMaterial, true);
-    }
+    const doorGroup = isMines
+      ? buildGateDoor(orientation, spanLength, WALL_HEIGHT)
+      : buildComposedDoor(orientation, spanLength, WALL_HEIGHT, sharedDoorPanelMat, true);
+    // Shadow-casting from well over a hundred multi-mesh door groups (on
+    // top of every wall segment doing the same) was the other major
+    // contributor to the freeze -- doors are small and sit flush in a
+    // wall, so losing their own cast shadow isn't noticeable.
+    doorGroup.traverse((o) => { if (o.isMesh) o.castShadow = false; });
     doorGroup.position.set(cx, WALL_HEIGHT * 1.5, cz); // starts open: tucked up out of the doorway
     facilityGroup.add(doorGroup);
     const door = {
@@ -1644,6 +1661,15 @@ function buildFacility(mapData) {
     }
   }
 
+  if (wallGeos.length > 0) {
+    const wallMesh = new THREE.Mesh(mergeBufferGeometries(wallGeos), wallMat);
+    wallMesh.receiveShadow = true;
+    facilityGroup.add(wallMesh);
+  }
+  if (baseboardGeos.length > 0) {
+    facilityGroup.add(new THREE.Mesh(mergeBufferGeometries(baseboardGeos), baseboardMat));
+  }
+
   // Flickering corridor lights (with a visible fixture, not a bare point
   // light), ceiling conduit pipes, and scattered debris crates -- all to
   // reinforce the enclosed-hallway feel alongside the ceiling above.
@@ -1657,19 +1683,45 @@ function buildFacility(mapData) {
   // (1024)" at ~250 simultaneous point lights). Unlit fixtures still read
   // as lit thanks to their own emissive material, just don't cast light.
   const MAX_AMBIENT_FIXTURE_LIGHTS = 40;
-  const expectedFixtures = GRID_W * GRID_H * (isMines ? 0.45 : 0.6);
+  // These per-cell chances used to be flat regardless of map size, which
+  // was fine at the old 5x5 default (25 cells) but meant a 20x20 map (400
+  // cells, 16x as many) tried to scatter ~16x as many fixture/pipe/prop
+  // meshes -- thousands of extra objects, each with its own geometry --
+  // which was the other major contributor to the facility-entry freeze.
+  // Scaling each chance down so the *expected total count* stays capped
+  // keeps a small map's density unchanged while keeping a big map's prop
+  // count sane.
+  const cellCount = GRID_W * GRID_H;
+  const MAX_FIXTURE_MESHES = 90, MAX_PIPES = 90, MAX_SCATTER_PROPS = 70;
+  const baseFixtureChance = isMines ? 0.45 : 0.6;
+  const fixtureMeshChance = Math.min(baseFixtureChance, MAX_FIXTURE_MESHES / Math.max(1, cellCount));
+  const pipeChance = Math.min(0.55, MAX_PIPES / Math.max(1, cellCount));
+  const baseScatterChance = isMines ? 0.35 : 0.3;
+  const scatterChance = Math.min(baseScatterChance, MAX_SCATTER_PROPS / Math.max(1, cellCount));
+  const expectedFixtures = cellCount * fixtureMeshChance;
   const fixtureLightChance = Math.min(1, MAX_AMBIENT_FIXTURE_LIGHTS / Math.max(1, expectedFixtures));
   // Mines' fixtures are dimmer (lower base) and flicker far more erratically
   // (tickDoors' sibling loop below reads .erratic to pick the harsher
   // formula) than every other map's gentle, steady pulse.
   const fixtureBase = isMines ? 0.55 : 1.1;
+  // Fixtures and pipes are collected and merged into one mesh each per
+  // material for the same reason walls/baseboards are above -- up to 90
+  // of each is still 90 extra draw calls apiece otherwise.
+  const fixtureGeos = [];
+  const pipeGeos = [];
+  // Crates/minecarts sit at floor level with a real collider, so a spawn
+  // cell is excluded from that scatter entirely -- otherwise a survivor,
+  // bot, or monster could spawn stuck inside one.
+  const spawnCellKeys = new Set(
+    [...(mapData.survivorSpawns || []), ...(mapData.monsterSpawns || [])].map((s) => s.x + ',' + s.y)
+  );
   for (let x = 0; x < GRID_W; x++) {
     for (let y = 0; y < GRID_H; y++) {
       const { x: cx, z: cz } = cellCenter(x, y);
-      if (Math.random() < (isMines ? 0.45 : 0.6)) {
-        const fixture = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.12, 0.3), fixtureMat);
-        fixture.position.set(cx, WALL_HEIGHT - 0.08, cz);
-        facilityGroup.add(fixture);
+      if (Math.random() < fixtureMeshChance) {
+        const fixtureGeo = new THREE.BoxGeometry(1.4, 0.12, 0.3);
+        fixtureGeo.translate(cx, WALL_HEIGHT - 0.08, cz);
+        fixtureGeos.push(fixtureGeo);
         if (Math.random() < fixtureLightChance) {
           const light = new THREE.PointLight(0xfff0c8, fixtureBase, 14);
           light.position.set(cx, WALL_HEIGHT - 0.5, cz);
@@ -1677,16 +1729,17 @@ function buildFacility(mapData) {
           facilityLights.push({ light, base: fixtureBase, seed: Math.random() * 100, erratic: isMines });
         }
       }
-      if (Math.random() < 0.55) {
+      if (Math.random() < pipeChance) {
         const alongX = Math.random() < 0.5;
-        const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, CELL_SIZE * 0.9, 8), pipeMat);
-        pipe.position.set(cx, WALL_HEIGHT - 0.3, cz);
-        if (alongX) pipe.rotation.z = Math.PI / 2;
-        else pipe.rotation.x = Math.PI / 2;
-        facilityGroup.add(pipe);
+        const pipeGeo = new THREE.CylinderGeometry(0.1, 0.1, CELL_SIZE * 0.9, 8);
+        if (alongX) pipeGeo.rotateZ(Math.PI / 2);
+        else pipeGeo.rotateX(Math.PI / 2);
+        pipeGeo.translate(cx, WALL_HEIGHT - 0.3, cz);
+        pipeGeos.push(pipeGeo);
       }
+      const isSpawnCell = spawnCellKeys.has(x + ',' + y);
       if (isMines) {
-        if (Math.random() < 0.35) {
+        if (!isSpawnCell && Math.random() < scatterChance) {
           const ox = cx + (Math.random() - 0.5) * (CELL_SIZE - 3);
           const oz = cz + (Math.random() - 0.5) * (CELL_SIZE - 3);
           const cart = buildMinecart();
@@ -1695,7 +1748,7 @@ function buildFacility(mapData) {
           facilityGroup.add(cart);
           facilityColliders.push({ minX: ox - 0.7, maxX: ox + 0.7, minZ: oz - 0.55, maxZ: oz + 0.55 });
         }
-      } else if (Math.random() < 0.3) {
+      } else if (!isSpawnCell && Math.random() < scatterChance) {
         const size = 0.6 + Math.random() * 0.8;
         const ox = cx + (Math.random() - 0.5) * (CELL_SIZE - 3);
         const oz = cz + (Math.random() - 0.5) * (CELL_SIZE - 3);
@@ -1707,6 +1760,20 @@ function buildFacility(mapData) {
         facilityColliders.push({ minX: ox - size / 2, maxX: ox + size / 2, minZ: oz - size / 2, maxZ: oz + size / 2 });
       }
     }
+  }
+  if (fixtureGeos.length > 0) facilityGroup.add(new THREE.Mesh(mergeBufferGeometries(fixtureGeos), fixtureMat));
+  if (pipeGeos.length > 0) facilityGroup.add(new THREE.Mesh(mergeBufferGeometries(pipeGeos), pipeMat));
+
+  // The random ambient fixtures above are sparse enough on a big map that
+  // a spawn point can unluckily land with no lit fixture anywhere nearby,
+  // leaving the player or monster starting in near-total darkness -- so
+  // every spawn cell gets one guaranteed light regardless of that RNG.
+  for (const spawn of [...(mapData.survivorSpawns || []), ...(mapData.monsterSpawns || [])]) {
+    const { x: sx, z: sz } = cellCenter(spawn.x, spawn.y);
+    const light = new THREE.PointLight(0xfff0c8, fixtureBase, 14);
+    light.position.set(sx, WALL_HEIGHT - 0.5, sz);
+    facilityGroup.add(light);
+    facilityLights.push({ light, base: fixtureBase, seed: Math.random() * 100, erratic: isMines });
   }
 
   // Author-placed lights + decor (map.lights / map.decor, built in the 2D
@@ -1722,6 +1789,7 @@ function buildFacility(mapData) {
   const worklightLegMat = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: 0.6, metalness: 0.5 });
   const worklightPanelMat = new THREE.MeshStandardMaterial({ color: 0xfff6d8, emissive: 0xfff6d8, emissiveIntensity: 1.6, roughness: 0.4 });
   for (const d of mapData.decor || []) {
+    if (spawnCellKeys.has(d.x + ',' + d.y)) continue; // never block a spawn cell, even an author-placed one
     const { x: dx, z: dz } = cellCenter(d.x, d.y);
     if (d.type === 'barrel') {
       const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 1.4, 14), sharedBarrelMat);
@@ -2021,21 +2089,31 @@ function hideTitleCard() {
 function playTransition(setupFn, title, subtitle) {
   controlsLocked = true;
   const t0 = performance.now();
+  // Each stage's one-time action fires the first frame its own time
+  // threshold is crossed, however late that frame actually runs -- the
+  // old version used an exclusive t<X / t<Y chain of windows instead,
+  // which meant that if setupFn() (building the facility) ever took
+  // longer than the ~1.85s gap between the "show title" and "fade back
+  // in" windows, the very next frame's t could land past BOTH windows at
+  // once, skipping hideTitleCard()/fadeOverlay removal forever and
+  // leaving the screen stuck black -- exactly the freeze this replaces.
+  let stage = 0;
   function tick() {
     const t = (performance.now() - t0) / 1000;
-    if (t < 0.5) {
+    if (stage === 0) {
       fadeOverlay.classList.add('show');
-    } else if (t < 0.55) {
-      setupFn();
-      showTitleCard(title, subtitle);
-    } else if (t < 2.3) {
-      // hold
-    } else if (t < 2.4) {
-      hideTitleCard();
-      fadeOverlay.classList.remove('show');
-    } else if (t < 3.2) {
-      // fading back in
-    } else {
+      if (t >= 0.5) {
+        setupFn();
+        showTitleCard(title, subtitle);
+        stage = 1;
+      }
+    } else if (stage === 1) {
+      if (t >= 2.3) {
+        hideTitleCard();
+        fadeOverlay.classList.remove('show');
+        stage = 2;
+      }
+    } else if (t >= 3.2) {
       controlsLocked = false;
       return;
     }
