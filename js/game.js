@@ -90,6 +90,45 @@ function distanceXZ(a, b) {
   return Math.hypot(a.x - b.x, a.z - b.z);
 }
 
+/* ================= real (CC0) PBR texture materials ================= */
+// Unlike every other material in this file (all procedurally generated
+// on a <canvas>, see below), crates and barrels use real downloaded
+// photo textures under textures/ -- diffuse + OpenGL-convention normal
+// + roughness maps, all CC0 (public domain, no attribution required)
+// from Poly Haven (polyhaven.com/a/wood_planks, polyhaven.com/a/
+// rusty_metal_02). A flat-colored box/cylinder read as an obviously
+// fake "shaded primitive" even with shadows on; real surface detail
+// (grain, rust, scratches) is what actually sells a prop as solid.
+const textureLoader = new THREE.TextureLoader();
+function loadTiledTexture(url, repeat, isColorMap) {
+  const tex = textureLoader.load(url);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeat, repeat);
+  if (isColorMap) tex.encoding = THREE.sRGBEncoding;
+  return tex;
+}
+function makeWoodCrateMaterial() {
+  return new THREE.MeshStandardMaterial({
+    map: loadTiledTexture('textures/wood_planks_diff_1k.jpg', 1.5, true),
+    normalMap: loadTiledTexture('textures/wood_planks_nor_gl_1k.jpg', 1.5),
+    roughnessMap: loadTiledTexture('textures/wood_planks_rough_1k.jpg', 1.5),
+    roughness: 1,
+  });
+}
+function makeRustyBarrelMaterial() {
+  return new THREE.MeshStandardMaterial({
+    map: loadTiledTexture('textures/rusty_metal_02_diff_1k.jpg', 1, true),
+    normalMap: loadTiledTexture('textures/rusty_metal_02_nor_gl_1k.jpg', 1),
+    roughnessMap: loadTiledTexture('textures/rusty_metal_02_rough_1k.jpg', 1),
+    roughness: 1,
+    metalness: 0.5,
+  });
+}
+// Built once, shared by every crate/barrel across the lobby and every
+// facility (random ambient debris and author-placed decor alike).
+const sharedCrateMat = makeWoodCrateMaterial();
+const sharedBarrelMat = makeRustyBarrelMaterial();
+
 /* ================= procedural canvas textures ================= */
 // No external image assets -- same "no build step" convention as the
 // sky gradient above, just for wall/floor/ceiling/door materials too.
@@ -1230,14 +1269,13 @@ function buildLobby() {
   wall(LOBBY_SIZE.x / 2, 0, 0.4, LOBBY_SIZE.z);
 
   // Red rusty barrels, scattered (kept clear of the center).
-  const barrelMat = new THREE.MeshStandardMaterial({ color: 0x782819, roughness: 0.6, metalness: 0.3 });
   for (let i = 0; i < 10; i++) {
     let x, z;
     do {
       x = (Math.random() - 0.5) * (LOBBY_SIZE.x - 4);
       z = (Math.random() - 0.5) * (LOBBY_SIZE.z - 4);
     } while (Math.hypot(x, z) < 4);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 1.4, 14), barrelMat);
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 1.4, 14), sharedBarrelMat);
     barrel.position.set(x, 0.7, z);
     barrel.castShadow = true; barrel.receiveShadow = true;
     lobbyGroup.add(barrel);
@@ -1428,7 +1466,6 @@ function buildFacility(mapData) {
   // Flickering corridor lights (with a visible fixture, not a bare point
   // light), ceiling conduit pipes, and scattered debris crates -- all to
   // reinforce the enclosed-hallway feel alongside the ceiling above.
-  const crateMat = new THREE.MeshStandardMaterial({ color: 0x5a4632, roughness: 1 });
   const fixtureMat = new THREE.MeshStandardMaterial({ color: 0xfff0c8, emissive: 0xfff0c8, emissiveIntensity: 1.2, roughness: 0.6 });
   const pipeMat = new THREE.MeshStandardMaterial({ color: 0x484c50, roughness: 0.5, metalness: 0.7 });
   // Fixture meshes are scattered at a flat 60%-per-cell rate regardless of
@@ -1467,7 +1504,7 @@ function buildFacility(mapData) {
         const size = 0.6 + Math.random() * 0.8;
         const ox = cx + (Math.random() - 0.5) * (CELL_SIZE - 3);
         const oz = cz + (Math.random() - 0.5) * (CELL_SIZE - 3);
-        const crate = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), crateMat);
+        const crate = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), sharedCrateMat);
         crate.position.set(ox, size / 2, oz);
         crate.rotation.y = Math.random() * Math.PI * 2;
         crate.castShadow = true; crate.receiveShadow = true;
@@ -1487,13 +1524,12 @@ function buildFacility(mapData) {
     facilityGroup.add(light);
     facilityLights.push({ light, base: intensity, seed: Math.random() * 100 });
   }
-  const decorBarrelMat = new THREE.MeshStandardMaterial({ color: 0x782819, roughness: 0.6, metalness: 0.3 });
   const worklightLegMat = new THREE.MeshStandardMaterial({ color: 0x2a2a2a, roughness: 0.6, metalness: 0.5 });
   const worklightPanelMat = new THREE.MeshStandardMaterial({ color: 0xfff6d8, emissive: 0xfff6d8, emissiveIntensity: 1.6, roughness: 0.4 });
   for (const d of mapData.decor || []) {
     const { x: dx, z: dz } = cellCenter(d.x, d.y);
     if (d.type === 'barrel') {
-      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 1.4, 14), decorBarrelMat);
+      const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 1.4, 14), sharedBarrelMat);
       barrel.position.set(dx, 0.7, dz);
       barrel.castShadow = true; barrel.receiveShadow = true;
       facilityGroup.add(barrel);
@@ -1524,7 +1560,7 @@ function buildFacility(mapData) {
       facilityColliders.push({ minX: dx - 0.3, maxX: dx + 0.3, minZ: dz - 0.3, maxZ: dz + 0.3 });
     } else { // 'crate', and any unrecognized future decor type as a safe default
       const size = 1.0;
-      const crate = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), crateMat);
+      const crate = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), sharedCrateMat);
       crate.position.set(dx, size / 2, dz);
       crate.castShadow = true; crate.receiveShadow = true;
       facilityGroup.add(crate);
