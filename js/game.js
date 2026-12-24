@@ -1328,20 +1328,33 @@ function buildMinecart() {
 // this project is a classic script). Simplified for a mirror whose plane
 // is axis-aligned and faces +Z, which is all the lobby needs -- that
 // lets the camera-reflection math skip general plane/matrix algebra.
-function createWallMirror(x, y, z, width, height) {
+//
+// `occluders` (the solid wall segment + baseboard the mirror is mounted
+// on) must be hidden during the reflected pass for the same reason the
+// mirror mesh itself is: the reflected camera's position is the real
+// camera's position mirrored *through* the mirror plane, which places it
+// outside the building, behind that wall. The wall is genuinely solid
+// geometry (it still blocks real player movement), so left visible it
+// sits directly between the reflected camera and the room it's supposed
+// to be looking back into -- the reflected camera sees only the wall's
+// own backside and the empty void beyond, i.e. black, not the room
+// (direct report: the mirror just showed a flat gray panel, confirmed by
+// reading the render target's pixels back -- they were ~(0,0,0), not a
+// render of the room at all).
+function createWallMirror(x, y, z, width, height, occluders) {
   const rtHeight = Math.round(512 * (height / width));
   const renderTarget = new THREE.WebGLRenderTarget(512, rtHeight);
   const virtualCamera = new THREE.PerspectiveCamera(70, width / height, 0.1, 150);
 
   const texture = renderTarget.texture;
-  // Mirrors are horizontally flipped relative to a naive render -- this
-  // is the standard UV fix for that (repeat -1 + offset 1).
-  texture.wrapS = THREE.RepeatWrapping;
-  texture.repeat.x = -1;
-  texture.offset.x = 1;
 
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), new THREE.MeshBasicMaterial({ map: texture }));
   mesh.position.set(x, y, z);
+  // Mirrors are horizontally flipped relative to a naive render -- flipping
+  // the plane's own scale (rather than the old repeat=-1/offset=1 UV trick)
+  // avoids relying on REPEAT wrapping on a non-power-of-two render target
+  // size, which isn't guaranteed to behave the same across GPUs/drivers.
+  mesh.scale.x = -1;
 
   const frame = new THREE.Mesh(
     new THREE.BoxGeometry(width + 0.16, height + 0.16, 0.06),
@@ -1357,6 +1370,7 @@ function createWallMirror(x, y, z, width, height) {
     // unreflected at the real camera's own position in the reflection.
     mesh.visible = false;
     if (viewModelGroup) viewModelGroup.visible = false;
+    if (occluders) for (const o of occluders) o.visible = false;
 
     camera.getWorldDirection(tmpDir);
     virtualCamera.position.set(camera.position.x, camera.position.y, 2 * z - camera.position.z);
@@ -1372,6 +1386,7 @@ function createWallMirror(x, y, z, width, height) {
 
     mesh.visible = true;
     if (viewModelGroup) viewModelGroup.visible = true;
+    if (occluders) for (const o of occluders) o.visible = true;
   };
 
   const group = new THREE.Group();
@@ -1812,8 +1827,9 @@ function buildLobby() {
     baseboard.position.set(cx, 0.15, cz);
     lobbyGroup.add(baseboard);
     lobbyColliders.push({ minX: cx - sizeX / 2, maxX: cx + sizeX / 2, minZ: cz - sizeZ / 2, maxZ: cz + sizeZ / 2 });
+    return [mesh, baseboard];
   }
-  wall(0, -LOBBY_SIZE.z / 2, LOBBY_SIZE.x, 0.4);
+  const northWall = wall(0, -LOBBY_SIZE.z / 2, LOBBY_SIZE.x, 0.4);
   wall(0, LOBBY_SIZE.z / 2, LOBBY_SIZE.x, 0.4);
   wall(-LOBBY_SIZE.x / 2, 0, 0.4, LOBBY_SIZE.z);
   wall(LOBBY_SIZE.x / 2, 0, 0.4, LOBBY_SIZE.z);
@@ -1869,20 +1885,26 @@ function buildLobby() {
   }
 
   // Real-time wall mirror, mounted on the north wall facing into the room.
-  lobbyGroup.add(createWallMirror(0, 1.6, -LOBBY_SIZE.z / 2 + 0.22, 3, 2.2));
+  lobbyGroup.add(createWallMirror(0, 1.6, -LOBBY_SIZE.z / 2 + 0.22, 3, 2.2, northWall));
+  lobbyKeepClearZones.push({ x: 0, z: -LOBBY_SIZE.z / 2 + 0.22, r: 2.6 }); // keep barrels from blocking it
 
-  // Red rusty barrels, scattered -- placed last, after every other piece
-  // of lobby furniture above has registered its own lobbyKeepClearZones
-  // entry, and rerolled (rather than just checked once) against all of
-  // them so a barrel can never land on top of / inside a shop crate, the
-  // Map Console kiosk, or a map-vote portal (previously this only kept
-  // clear of the room's center, which left every one of those free to be
-  // landed on -- direct report: "placing objects inside one another").
+  // Red rusty barrels -- hugging the north/south walls rather than
+  // scattered across the open floor (direct report: "make the barrels in
+  // the lobby off to the side" -- loose anywhere in the room, they kept
+  // landing in the middle of the main east-west walkway between the shop
+  // kiosks and the map-vote portals). Placed last, after every other
+  // piece of lobby furniture above has registered its own
+  // lobbyKeepClearZones entry, and rerolled (rather than just checked
+  // once) against all of them so a barrel can never land on top of /
+  // inside a shop crate, the Map Console kiosk, a map-vote portal, or the
+  // mirror (previously this only kept clear of the room's center, which
+  // left every one of those free to be landed on -- direct report:
+  // "placing objects inside one another").
   for (let i = 0; i < 10; i++) {
     let x, z, attempts = 0;
     do {
       x = (Math.random() - 0.5) * (LOBBY_SIZE.x - 4);
-      z = (Math.random() - 0.5) * (LOBBY_SIZE.z - 4);
+      z = (Math.random() < 0.5 ? -1 : 1) * (LOBBY_SIZE.z / 2 - 1.3 - Math.random() * 1.4);
       attempts++;
     } while (
       attempts < 40 &&
@@ -1931,6 +1953,25 @@ function randomSpawnCell(list, fallback) {
   if (!list || list.length === 0) return fallback;
   const entry = list[Math.floor(Math.random() * list.length)];
   return [entry.x, entry.y];
+}
+// Round start used to hard-code yaw=0, so whichever way that happened to
+// point depended entirely on the maze's random layout around the spawn
+// cell -- half the time that's a blank wall a few feet away, both for the
+// player stepping in and for the auto-captured lobby-portal screenshot
+// (schedulePreviewCapture/captureMapPreview), which fires early in the
+// round and froze whatever the camera was facing (direct report: the
+// portal previews were "pointed at a random wall"). Pick a yaw that
+// actually looks down an open corridor from the spawn cell instead: a
+// plain open connection first (no door panel filling the view up close),
+// falling back to a door connection, and only to the old yaw=0 if a spawn
+// cell is somehow fully walled in.
+function pickFacingYaw(cellX, cellY) {
+  const neighbors = cellNeighbors.get(cellKey(cellX, cellY)) || [];
+  if (neighbors.length === 0) return 0;
+  const open = neighbors.find((n) => !n.door) || neighbors[0];
+  const from = cellCenter(cellX, cellY);
+  const to = cellCenter(open.x, open.y);
+  return Math.atan2(-(to.x - from.x), -(to.z - from.z));
 }
 
 let facilityGroup = null;
@@ -2750,7 +2791,7 @@ function startSurvivorRound(mapData) {
     const spawnCell = randomSpawnCell(mapData.survivorSpawns, [0, 0]);
     const spawn = cellCenter(spawnCell[0], spawnCell[1]);
     camera.position.set(spawn.x, EYE_H, spawn.z);
-    yaw = 0; pitch = 0; camera.rotation.set(pitch, yaw, 0, 'YXZ');
+    yaw = pickFacingYaw(spawnCell[0], spawnCell[1]); pitch = 0; camera.rotation.set(pitch, yaw, 0, 'YXZ');
     resetJumpState();
 
     const skinDef = pickRandomUnlockedMonsterSkin();
@@ -2791,7 +2832,7 @@ function startMonsterRound(mapData) {
     const spawnCell = randomSpawnCell(mapData.monsterSpawns, [GRID_W - 1, GRID_H - 1]);
     const spawn = cellCenter(spawnCell[0], spawnCell[1]);
     camera.position.set(spawn.x, EYE_H, spawn.z);
-    yaw = 0; pitch = 0; camera.rotation.set(pitch, yaw, 0, 'YXZ');
+    yaw = pickFacingYaw(spawnCell[0], spawnCell[1]); pitch = 0; camera.rotation.set(pitch, yaw, 0, 'YXZ');
     resetJumpState();
 
     monster = null; // the player IS the monster in this mode -- no AI monster object
