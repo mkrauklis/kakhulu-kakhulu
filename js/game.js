@@ -1446,20 +1446,180 @@ function ensureMinesMap() {
   }
 }
 
-function buildMapEntryDoor(x, z, color, mapId, mapName) {
-  const spanLength = 2.6, height = 3.2;
-  const panelMat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.65, roughness: 0.4, metalness: 0.2 });
-  // 'vertical' orientation (thin in X, wide in Z) -- these doors stand
-  // facing east/west along the lobby's east wall, same as the old
-  // portals' panel-facing-down-the-room-X-axis orientation.
-  const doorGroup = buildComposedDoor('vertical', spanLength, height, panelMat, false);
-  doorGroup.position.set(x, height / 2, z);
-  lobbyGroup.add(doorGroup);
+// A real rendered preview of a map -- not a placeholder -- built by
+// standing up a tiny throwaway scene containing just that map's wall
+// layout (plain boxes, no textures/doors/decor: this only has to read as
+// a recognizable floor plan at thumbnail size), shooting it with its own
+// disposable WebGLRenderer from a fixed dollhouse angle, and keeping the
+// resulting pixels as a CanvasTexture. Fully decoupled from the live
+// facility/global grid state (buildFacility()'s BASE_X/GRID_W/etc.) so
+// generating a thumbnail can never disturb the real game scene.
+function generateMapThumbnail(mapData) {
+  const W = mapData.width, H = mapData.height, cell = 2;
+  const thumbScene = new THREE.Scene();
+  thumbScene.background = new THREE.Color(0x0a0b0d);
+  thumbScene.add(new THREE.AmbientLight(0xffffff, 0.75));
+  const sun = new THREE.DirectionalLight(0xffffff, 0.9);
+  sun.position.set(W * cell * 0.5, W * cell, H * cell * 0.2);
+  thumbScene.add(sun);
+
+  const floor = new THREE.Mesh(
+    new THREE.PlaneGeometry(W * cell, H * cell),
+    new THREE.MeshStandardMaterial({ color: 0x24262b, roughness: 1 })
+  );
+  floor.rotation.x = -Math.PI / 2;
+  floor.position.set((W * cell) / 2, 0, (H * cell) / 2);
+  thumbScene.add(floor);
+
+  const wallHeight = cell * 0.9, thickness = cell * 0.12;
+  const wallGeos = [], doorGeos = [];
+  function wallBox(x, z, orientation) {
+    const sizeX = orientation === 'vertical' ? thickness : cell;
+    const sizeZ = orientation === 'vertical' ? cell : thickness;
+    const g = new THREE.BoxGeometry(sizeX, wallHeight, sizeZ);
+    g.translate(x, wallHeight / 2, z);
+    wallGeos.push(g);
+  }
+  function doorBox(x, z, orientation) {
+    const sizeX = orientation === 'vertical' ? thickness : cell * 0.8;
+    const sizeZ = orientation === 'vertical' ? cell * 0.8 : thickness;
+    const g = new THREE.BoxGeometry(sizeX, wallHeight * 0.6, sizeZ);
+    g.translate(x, wallHeight * 0.3, z);
+    doorGeos.push(g);
+  }
+  for (let x = 0; x <= W; x++) {
+    for (let y = 0; y < H; y++) {
+      const state = mapData.vEdges[x][y];
+      const ex = x * cell, ez = y * cell + cell / 2;
+      if (state === 'wall') wallBox(ex, ez, 'vertical');
+      else if (state === 'door') doorBox(ex, ez, 'vertical');
+    }
+  }
+  for (let x = 0; x < W; x++) {
+    for (let y = 0; y <= H; y++) {
+      const state = mapData.hEdges[x][y];
+      const ex = x * cell + cell / 2, ez = y * cell;
+      if (state === 'wall') wallBox(ex, ez, 'horizontal');
+      else if (state === 'door') doorBox(ex, ez, 'horizontal');
+    }
+  }
+  const wallMat = new THREE.MeshStandardMaterial({ color: 0x8d9099, roughness: 0.8 });
+  const doorMat = new THREE.MeshStandardMaterial({ color: 0xd6a81e, roughness: 0.6 });
+  if (wallGeos.length) thumbScene.add(new THREE.Mesh(mergeBufferGeometries(wallGeos), wallMat));
+  if (doorGeos.length) thumbScene.add(new THREE.Mesh(mergeBufferGeometries(doorGeos), doorMat));
+
+  const span = Math.max(W, H) * cell;
+  const center = new THREE.Vector3((W * cell) / 2, 0, (H * cell) / 2);
+  const thumbCam = new THREE.PerspectiveCamera(45, 4 / 3, 0.1, span * 4);
+  thumbCam.position.set(center.x, span * 0.85, center.z + span * 0.85);
+  thumbCam.lookAt(center);
+
+  const glCanvas = document.createElement('canvas');
+  glCanvas.width = 256; glCanvas.height = 192;
+  const thumbRenderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true });
+  thumbRenderer.setSize(256, 192, false);
+  thumbRenderer.render(thumbScene, thumbCam);
+
+  const outCanvas = document.createElement('canvas');
+  outCanvas.width = 256; outCanvas.height = 192;
+  outCanvas.getContext('2d').drawImage(glCanvas, 0, 0);
+
+  thumbRenderer.dispose();
+  floor.geometry.dispose();
+  wallGeos.forEach((g) => g.dispose());
+  doorGeos.forEach((g) => g.dispose());
+
+  return new THREE.CanvasTexture(outCanvas);
+}
+
+// A framed map-vote portal: a real rendered preview of the map (see
+// generateMapThumbnail above) in a dark frame, with a name+vote-count
+// plaque mounted below it -- replacing the old plain flat colored door
+// panel, per direct reference to another game's wall-mounted map-vote
+// frames (preview + name + "Votes: N" plate). Still functionally a vote
+// kiosk, not a walkable door: entering a round is still driven entirely
+// by finalizeLobbyVote(), never by physically walking through this.
+function buildMapEntryDoor(x, z, color, mapId, mapName, mapData) {
+  const frameW = 2.4, frameH = 1.8, frameDepth = 0.15, frameBorder = 0.14;
+  const plaqueW = frameW, plaqueH = 0.6, plaqueGap = 0.1;
+  const centerY = 2.3;
+
+  const group = new THREE.Group();
+
+  const frameMat = new THREE.MeshStandardMaterial({ color: 0x3b2a1d, roughness: 0.7, metalness: 0.1 });
+  const frameGeos = [];
+  const topBar = new THREE.BoxGeometry(frameW, frameBorder, frameDepth);
+  topBar.translate(0, frameH / 2 - frameBorder / 2, 0);
+  frameGeos.push(topBar);
+  const bottomBar = new THREE.BoxGeometry(frameW, frameBorder, frameDepth);
+  bottomBar.translate(0, -frameH / 2 + frameBorder / 2, 0);
+  frameGeos.push(bottomBar);
+  const leftBar = new THREE.BoxGeometry(frameBorder, frameH, frameDepth);
+  leftBar.translate(-frameW / 2 + frameBorder / 2, 0, 0);
+  frameGeos.push(leftBar);
+  const rightBar = new THREE.BoxGeometry(frameBorder, frameH, frameDepth);
+  rightBar.translate(frameW / 2 - frameBorder / 2, 0, 0);
+  frameGeos.push(rightBar);
+  group.add(new THREE.Mesh(mergeBufferGeometries(frameGeos), frameMat));
+
+  const thumbTex = generateMapThumbnail(mapData);
+  const previewMat = new THREE.MeshStandardMaterial({ map: thumbTex, roughness: 0.9 });
+  const preview = new THREE.Mesh(
+    new THREE.PlaneGeometry(frameW - frameBorder * 2 - 0.02, frameH - frameBorder * 2 - 0.02),
+    previewMat
+  );
+  preview.position.z = frameDepth / 2 + 0.01;
+  group.add(preview);
+
+  const plaqueMat = new THREE.MeshStandardMaterial({ color: 0x15171c, roughness: 0.6 });
+  const plaqueY = -frameH / 2 - plaqueGap - plaqueH / 2;
+  const plaque = new THREE.Mesh(new THREE.BoxGeometry(plaqueW, plaqueH, 0.1), plaqueMat);
+  plaque.position.y = plaqueY;
+  group.add(plaque);
+
+  const labelCanvas = document.createElement('canvas');
+  labelCanvas.width = 512; labelCanvas.height = 160;
+  const labelTex = new THREE.CanvasTexture(labelCanvas);
+  const labelPlane = new THREE.Mesh(
+    new THREE.PlaneGeometry(plaqueW - 0.1, plaqueH - 0.1),
+    new THREE.MeshBasicMaterial({ map: labelTex, transparent: true })
+  );
+  labelPlane.position.set(0, plaqueY, 0.051);
+  group.add(labelPlane);
+
+  function redrawLabel(count) {
+    const ctx = labelCanvas.getContext('2d');
+    ctx.fillStyle = '#15171c';
+    ctx.fillRect(0, 0, labelCanvas.width, labelCanvas.height);
+    ctx.fillStyle = '#e9e4d8';
+    ctx.font = 'bold 44px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(mapName, labelCanvas.width / 2, 66);
+    ctx.fillStyle = '#d6a81e';
+    ctx.font = '34px sans-serif';
+    ctx.fillText('Votes: ' + count, labelCanvas.width / 2, 124);
+    labelTex.needsUpdate = true;
+  }
+  redrawLabel(0);
+
+  group.position.set(x, centerY, z);
+  // these portals stand along the lobby's east wall facing west, into
+  // the room -- a plane's default +Z normal rotated -90 deg about Y
+  // points down -X, which is "into the room" from the east wall.
+  group.rotation.y = -Math.PI / 2;
+  lobbyGroup.add(group);
+
   const light = new THREE.PointLight(color, 1.2, 7);
-  light.position.set(x, height / 2, z + 1.2);
+  light.position.set(x, centerY, z + 1.2);
   lobbyGroup.add(light);
-  // hint is computed live (vote tally changes), see animate()'s isMapDoor case
-  interactables.push({ position: new THREE.Vector3(x, height / 2, z), radius: 3.2, onInteract: () => castMapVote(mapId), isMapDoor: true, mapId, mapName });
+
+  // hint is computed live (vote tally changes), see animate()'s isMapDoor
+  // case; the plaque's own redraw (also tally-driven) happens there too.
+  interactables.push({
+    position: new THREE.Vector3(x, centerY, z), radius: 3.2,
+    onInteract: () => castMapVote(mapId), isMapDoor: true, mapId, mapName,
+    redrawLabel, lastRenderedVoteCount: -1,
+  });
 }
 
 function buildLobby() {
@@ -1558,7 +1718,7 @@ function buildLobby() {
     maps.forEach((m, i) => {
       const z = startZ + i * spacing;
       const color = MAP_DOOR_COLORS[i % MAP_DOOR_COLORS.length];
-      buildMapEntryDoor(LOBBY_SIZE.x / 2 - 3, z, color, m.id, m.name);
+      buildMapEntryDoor(LOBBY_SIZE.x / 2 - 3, z, color, m.id, m.name, m);
     });
   }
 
@@ -2394,6 +2554,21 @@ function animate() {
   // map it'll be on.
   if (gameStarted && currentArea === 'lobby' && !voteFinalized && Date.now() >= lobbyCooldownUntil) {
     finalizeLobbyVote();
+  }
+
+  // Each map-vote portal's plaque shows its live vote count at all times
+  // (not just when the player is close enough to see the "Press E" hint),
+  // so it has to be checked every frame regardless of proximity -- only
+  // actually redraws the canvas when the tally for that map has changed.
+  if (currentArea === 'lobby') {
+    for (const it of interactables) {
+      if (!it.isMapDoor) continue;
+      const count = tallyFor(it.mapId);
+      if (count !== it.lastRenderedVoteCount) {
+        it.lastRenderedVoteCount = count;
+        it.redrawLabel(count);
+      }
+    }
   }
 
   const playing = isPlayingNow();
