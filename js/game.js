@@ -1423,6 +1423,12 @@ const WALL_HEIGHT = 4.2;
 const MAP_DOOR_COLORS = [0x2a9fd6, 0xaa2a2a, 0x3cc85a, 0xc8aa2a, 0x9a3cc8, 0xc86e2a, 0x2ac8a0, 0xc82a6e];
 let interactables = [];
 let lobbyGroup = null;
+// Keep-clear zones for the lobby's random barrel scatter (see buildLobby)
+// -- every fixed piece of lobby furniture (shop crates, Map Console
+// kiosk, each map-vote portal) registers its own position+radius here as
+// it's built, so a randomly-placed barrel can be rerolled away from it
+// instead of landing on top of / inside it.
+let lobbyKeepClearZones = [];
 
 function lobbySpawnPoint() { return new THREE.Vector3(0, EYE_H, 2); }
 
@@ -1612,6 +1618,7 @@ function buildMapEntryDoor(x, z, color, mapId, mapName, mapData) {
   const light = new THREE.PointLight(color, 1.2, 7);
   light.position.set(x, centerY, z + 1.2);
   lobbyGroup.add(light);
+  lobbyKeepClearZones.push({ x, z, r: 2.6 });
 
   // hint is computed live (vote tally changes), see animate()'s isMapDoor
   // case; the plaque's own redraw (also tally-driven) happens there too.
@@ -1629,6 +1636,7 @@ function buildLobby() {
   lobbyColliders = [];
   interactables = [];
   lobbyFloatingCrates = [];
+  lobbyKeepClearZones = [{ x: 0, z: 0, r: 4 }, { x: 0, z: 2, r: 3 }]; // room center + the fixed player spawn
 
   const floorMat = makePbrMaterial('worn_tile_floor', LOBBY_SIZE.x / 4, LOBBY_SIZE.z / 4, { roughness: 0.85 });
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(LOBBY_SIZE.x, LOBBY_SIZE.z), floorMat);
@@ -1660,20 +1668,6 @@ function buildLobby() {
   wall(-LOBBY_SIZE.x / 2, 0, 0.4, LOBBY_SIZE.z);
   wall(LOBBY_SIZE.x / 2, 0, 0.4, LOBBY_SIZE.z);
 
-  // Red rusty barrels, scattered (kept clear of the center).
-  for (let i = 0; i < 10; i++) {
-    let x, z;
-    do {
-      x = (Math.random() - 0.5) * (LOBBY_SIZE.x - 4);
-      z = (Math.random() - 0.5) * (LOBBY_SIZE.z - 4);
-    } while (Math.hypot(x, z) < 4);
-    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 1.4, 14), sharedBarrelMat);
-    barrel.position.set(x, 0.7, z);
-    barrel.castShadow = true; barrel.receiveShadow = true;
-    lobbyGroup.add(barrel);
-    lobbyColliders.push({ minX: x - 0.9, maxX: x + 0.9, minZ: z - 0.9, maxZ: z + 0.9 });
-  }
-
   // Overhead lights.
   for (const lx of [-9, 0, 9]) {
     const light = new THREE.PointLight(0xfff4d2, 1.4, 20);
@@ -1697,6 +1691,7 @@ function buildLobby() {
     lobbyFloatingCrates.push(crate);
     interactables.push({ position: new THREE.Vector3(x, 1.1, z), radius: 3.2, hint: 'Press E to open the ' + label, onInteract: () => openShopModal(category) });
     lobbyColliders.push({ minX: x - 0.8, maxX: x + 0.8, minZ: z - 0.8, maxZ: z + 0.8 });
+    lobbyKeepClearZones.push({ x, z, r: 2.4 });
   }
   buildFloatingShopCrate(-LOBBY_SIZE.x / 2 + 3, -6, 'hazmat', 'Hazmat Skin Shop');
   buildFloatingShopCrate(-LOBBY_SIZE.x / 2 + 3, 6, 'monster', 'Monster Skin Shop');
@@ -1708,6 +1703,7 @@ function buildLobby() {
   lobbyGroup.add(mapKiosk);
   interactables.push({ position: mapKiosk.position.clone(), radius: 3.2, hint: 'Press E to open the Map Console', onInteract: openMapConsole });
   lobbyColliders.push({ minX: mapKiosk.position.x - 1, maxX: mapKiosk.position.x + 1, minZ: mapKiosk.position.z - 1, maxZ: mapKiosk.position.z + 1 });
+  lobbyKeepClearZones.push({ x: mapKiosk.position.x, z: mapKiosk.position.z, r: 2.4 });
 
   // One physical door per saved map, spaced along the east wall (spacing
   // shrinks automatically so any number of maps stays inside the wall).
@@ -1724,6 +1720,40 @@ function buildLobby() {
 
   // Real-time wall mirror, mounted on the north wall facing into the room.
   lobbyGroup.add(createWallMirror(0, 1.6, -LOBBY_SIZE.z / 2 + 0.22, 3, 2.2));
+
+  // Red rusty barrels, scattered -- placed last, after every other piece
+  // of lobby furniture above has registered its own lobbyKeepClearZones
+  // entry, and rerolled (rather than just checked once) against all of
+  // them so a barrel can never land on top of / inside a shop crate, the
+  // Map Console kiosk, or a map-vote portal (previously this only kept
+  // clear of the room's center, which left every one of those free to be
+  // landed on -- direct report: "placing objects inside one another").
+  for (let i = 0; i < 10; i++) {
+    let x, z, attempts = 0;
+    do {
+      x = (Math.random() - 0.5) * (LOBBY_SIZE.x - 4);
+      z = (Math.random() - 0.5) * (LOBBY_SIZE.z - 4);
+      attempts++;
+    } while (
+      attempts < 40 &&
+      // a box check, not a circular-distance check: these colliders are
+      // axis-aligned squares (barrel-vs-barrel especially, since each
+      // placed barrel registers itself with r equal to its own exact
+      // half-width, no safety margin), and a Euclidean-distance check
+      // against two squares under-rejects a diagonal arrangement -- two
+      // 1.8-wide boxes whose centers are a hair over 1.8 apart on the
+      // diagonal still overlap on both axes even though their *center*
+      // distance clears a naive "< combined radius" circular check.
+      lobbyKeepClearZones.some((zone) => Math.abs(x - zone.x) < zone.r + 0.9 && Math.abs(z - zone.z) < zone.r + 0.9)
+    );
+    if (attempts >= 40) continue; // couldn't find a clear spot -- skip this barrel rather than force an overlap
+    const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 1.4, 14), sharedBarrelMat);
+    barrel.position.set(x, 0.7, z);
+    barrel.castShadow = true; barrel.receiveShadow = true;
+    lobbyGroup.add(barrel);
+    lobbyColliders.push({ minX: x - 0.9, maxX: x + 0.9, minZ: z - 0.9, maxZ: z + 0.9 });
+    lobbyKeepClearZones.push({ x, z, r: 0.9 }); // so the next barrel also keeps clear of this one
+  }
 }
 
 /* ================= facility (built from a saved map's data) ================= */
@@ -1766,6 +1796,15 @@ function buildFacility(mapData) {
   doors = [];
   cellNeighbors = new Map();
   facilityLights = [];
+  // Every floor-level prop (scattered crate/minecart, author-placed
+  // barrel/worklight/crate) is tracked here as it's created so a final
+  // safety pass, right before buildFacility() returns, can guarantee no
+  // spawn point ends up physically inside one -- belt-and-suspenders on
+  // top of the per-cell spawnCellKeys exclusion each placement loop
+  // already does, since that only excludes a prop's *own* cell and can't
+  // account for a prop in a neighboring cell reaching in via its
+  // PLAYER_R-inflated collider.
+  const floorProps = [];
   // Mines: a second map (see ensureMinesMap) that reuses the same facility
   // builder but swaps in a darker/closer fog, far dimmer and more erratic
   // flickering lights, mine-cart props, and gate doors (see each below)
@@ -1974,7 +2013,9 @@ function buildFacility(mapData) {
           cart.position.set(ox, 0, oz);
           cart.rotation.y = Math.random() * Math.PI * 2;
           facilityGroup.add(cart);
-          facilityColliders.push({ minX: ox - 0.7, maxX: ox + 0.7, minZ: oz - 0.55, maxZ: oz + 0.55 });
+          const cartCollider = { minX: ox - 0.7, maxX: ox + 0.7, minZ: oz - 0.55, maxZ: oz + 0.55 };
+          facilityColliders.push(cartCollider);
+          floorProps.push({ mesh: cart, collider: cartCollider });
         }
       } else if (!isSpawnCell && Math.random() < scatterChance) {
         const size = 0.6 + Math.random() * 0.8;
@@ -1985,7 +2026,9 @@ function buildFacility(mapData) {
         crate.rotation.y = Math.random() * Math.PI * 2;
         crate.castShadow = true; crate.receiveShadow = true;
         facilityGroup.add(crate);
-        facilityColliders.push({ minX: ox - size / 2, maxX: ox + size / 2, minZ: oz - size / 2, maxZ: oz + size / 2 });
+        const crateCollider = { minX: ox - size / 2, maxX: ox + size / 2, minZ: oz - size / 2, maxZ: oz + size / 2 };
+        facilityColliders.push(crateCollider);
+        floorProps.push({ mesh: crate, collider: crateCollider });
       }
     }
   }
@@ -2024,7 +2067,9 @@ function buildFacility(mapData) {
       barrel.position.set(dx, 0.7, dz);
       barrel.castShadow = true; barrel.receiveShadow = true;
       facilityGroup.add(barrel);
-      facilityColliders.push({ minX: dx - 0.9, maxX: dx + 0.9, minZ: dz - 0.9, maxZ: dz + 0.9 });
+      const barrelCollider = { minX: dx - 0.9, maxX: dx + 0.9, minZ: dz - 0.9, maxZ: dz + 0.9 };
+      facilityColliders.push(barrelCollider);
+      floorProps.push({ mesh: barrel, collider: barrelCollider });
     } else if (d.type === 'worklight') {
       // A tripod work light -- three splayed legs + a glowing twin-panel
       // head, plus an actual point light so it lights up the corridor.
@@ -2048,14 +2093,40 @@ function buildFacility(mapData) {
       wl.position.set(dx, standHeight, dz);
       facilityGroup.add(wl);
       facilityLights.push({ light: wl, base: 1.6, seed: Math.random() * 100 });
-      facilityColliders.push({ minX: dx - 0.3, maxX: dx + 0.3, minZ: dz - 0.3, maxZ: dz + 0.3 });
+      const wlCollider = { minX: dx - 0.3, maxX: dx + 0.3, minZ: dz - 0.3, maxZ: dz + 0.3 };
+      facilityColliders.push(wlCollider);
+      floorProps.push({ mesh: tripod, collider: wlCollider });
     } else { // 'crate', and any unrecognized future decor type as a safe default
       const size = 1.0;
       const crate = buildStyledCrate(size);
       crate.position.set(dx, size * 0.31, dz);
       crate.castShadow = true; crate.receiveShadow = true;
       facilityGroup.add(crate);
-      facilityColliders.push({ minX: dx - size / 2, maxX: dx + size / 2, minZ: dz - size / 2, maxZ: dz + size / 2 });
+      const crateCollider = { minX: dx - size / 2, maxX: dx + size / 2, minZ: dz - size / 2, maxZ: dz + size / 2 };
+      facilityColliders.push(crateCollider);
+      floorProps.push({ mesh: crate, collider: crateCollider });
+    }
+  }
+
+  // Final safety net: no matter how a prop ended up near a spawn point --
+  // the per-cell spawnCellKeys exclusion above only ever protects a
+  // prop's *own* cell, which can't account for a prop in a neighboring
+  // cell whose PLAYER_R-inflated collider happens to reach into the
+  // spawn cell anyway -- make it physically impossible for a spawn point
+  // to come up blocked by removing any floor prop whose collider still
+  // reaches a spawn point's exact position, checked once after every
+  // prop above has been placed.
+  for (const spawn of [...(mapData.survivorSpawns || []), ...(mapData.monsterSpawns || [])]) {
+    const { x: sx, z: sz } = cellCenter(spawn.x, spawn.y);
+    for (let i = floorProps.length - 1; i >= 0; i--) {
+      const { mesh, collider } = floorProps[i];
+      if (sx > collider.minX - PLAYER_R && sx < collider.maxX + PLAYER_R
+        && sz > collider.minZ - PLAYER_R && sz < collider.maxZ + PLAYER_R) {
+        facilityGroup.remove(mesh);
+        const idx = facilityColliders.indexOf(collider);
+        if (idx !== -1) facilityColliders.splice(idx, 1);
+        floorProps.splice(i, 1);
+      }
     }
   }
 }
