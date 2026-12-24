@@ -218,24 +218,58 @@ Promise.all([
   glowMat.emissiveIntensity = 1.5;
   // Stretch key limb/torso bones along their own local Y (each bone's
   // length axis in this rig) for a long, lanky silhouette -- found by
-  // trial in the browser console; arms in particular read as comically
-  // long past ~1.2x since a T-pose/walk-cycle holds them out sideways,
-  // where stretch reads far more dramatically than on a vertical bone.
+  // trial in the browser console. The original, much milder pass here
+  // (1.15-1.2x on everything) still read as short and stocky (direct
+  // report, with a screenshot: "it is short and stalky... update the
+  // model to be long and lanky") -- the legs especially, since this
+  // rig's thigh/shin bones are quite short in their own rest pose, so a
+  // small multiplier barely moved the feet at all. Pushed much further
+  // here, legs most of all, with the head *shrunk* to read as a small
+  // skull atop a long body rather than a big head dominating a short one.
   function stretchBone(name, factor) {
     const bone = root.getObjectByName(name);
     if (bone) bone.scale.y = factor;
   }
-  stretchBone('chest', 1.2);
-  stretchBone('spine', 1.15);
-  for (const side of ['l', 'r']) {
-    stretchBone('upperarm' + side, 1.15);
-    stretchBone('lowerarm' + side, 1.15);
-    stretchBone('upperleg' + side, 1.2);
-    stretchBone('lowerleg' + side, 1.2);
+  function scaleBoneUniform(name, factor) {
+    const bone = root.getObjectByName(name);
+    if (bone) bone.scale.set(factor, factor, factor);
   }
+  stretchBone('chest', 1.3);
+  stretchBone('spine', 1.4);
+  for (const side of ['l', 'r']) {
+    stretchBone('upperarm' + side, 1.45);
+    stretchBone('lowerarm' + side, 1.35);
+    stretchBone('upperleg' + side, 2.0);
+    stretchBone('lowerleg' + side, 1.9);
+  }
+  scaleBoneUniform('head', 0.68);
+  // Every one of those stretches compounds down the chain (a bone's own
+  // scale also stretches its children's position offsets), so the feet
+  // end up well below floor level unless corrected -- measure where they
+  // actually landed and shift the *scene container* (not any bone -- see
+  // the scale-track note below for why) up by exactly that much so the
+  // feet still meet the floor at y=0, however these factors get tuned.
+  root.updateMatrixWorld(true);
+  const footWorldPos = new THREE.Vector3();
+  root.getObjectByName('footl').getWorldPosition(footWorldPos);
+  root.position.y -= footWorldPos.y;
+  root.updateMatrixWorld(true);
   const walkClip = animGltf.animations.find((a) => a.name === 'Walking_B');
+  // This rig's exported walk clip carries a (constant, identity-valued --
+  // confirmed by sampling it) .scale track for *every* bone, left over
+  // from however it was authored/exported. AnimationMixer applies every
+  // track it has a binding for every frame, so without this the mixer
+  // would silently reset every bone back to scale 1 the instant the clip
+  // starts playing, undoing the stretch above the moment the monster
+  // actually moves -- this is almost certainly why the original (milder)
+  // stretch pass here never visibly took effect in real gameplay despite
+  // being applied once at load time. Position/quaternion tracks (the
+  // actual walk motion, plus root's own walk-bob) are left untouched.
+  walkClip.tracks = walkClip.tracks.filter((t) => !t.name.endsWith('.scale'));
   const eyeLight = new THREE.PointLight(0xffffff, 1.2, 5);
-  eyeLight.position.set(0, 1.64, 0.26); // local offset to the model's own eye sockets, measured once
+  // Local offset to the model's own eye sockets, re-measured for the
+  // taller/shrunken-head proportions above (was (0, 1.64, 0.26) before).
+  eyeLight.position.set(0, 2.37, 0.17);
   root.add(eyeLight);
   monsterModel = { root, skeletonMat, glowMat, walkClip, mixer: null, eyeLight };
 }).catch((err) => console.error('Monster model failed to load, falling back to the procedural mesh:', err));
