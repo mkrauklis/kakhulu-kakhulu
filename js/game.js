@@ -1501,10 +1501,12 @@ function movePlayer(dt) {
       const len = Math.hypot(mx, mz); mx /= len; mz /= len;
       const s = Math.sin(yaw), c = Math.cos(yaw);
       const wx = mx * c + mz * s, wz = -mx * s + mz * c;
+      const prevX = camera.position.x, prevZ = camera.position.z;
       const stepX = camera.position.x + wx * speed * dt;
       if (!isBlocked(stepX, camera.position.z)) camera.position.x = stepX;
       const stepZ = camera.position.z + wz * speed * dt;
       if (!isBlocked(camera.position.x, stepZ)) camera.position.z = stepZ;
+      advanceFootstep(Math.hypot(camera.position.x - prevX, camera.position.z - prevZ));
     }
   }
 
@@ -1643,6 +1645,167 @@ function ensureMinesMap() {
   }
   carveMinesStartRoom(mines);
   K.saveMap(window.localStorage, mines);
+}
+// A third built-in map -- a flooded sewer network. Unlike Mines it needs
+// no special start-room carving (a plain generated maze reads fine as a
+// sewer's tunnel network), so this is just "create once if missing" --
+// buildFacility()'s own isSewer branch (see its comments) supplies all of
+// the actual sewer look: damp mossy-brick/concrete textures, a partial
+// water fill, sloshing footstep audio, and movement ripples.
+function ensureSewerMap() {
+  if (K.listMaps(window.localStorage).some((m) => m.name === 'Sewer')) return;
+  const sewer = K.createEmptyMap(20, 20, 'Sewer');
+  K.randomizeMaze(sewer, Math.random);
+  K.saveMap(window.localStorage, sewer);
+}
+
+// Sewer's partial flood fill -- direct request: "about 1/4 filled with
+// water". A flat, semi-transparent plane at a fixed fraction of the
+// facility's own wall height, so it scales with WALL_HEIGHT automatically
+// if that ever changes rather than needing its own hand-tuned constant.
+const SEWER_WATER_LEVEL = WALL_HEIGHT * 0.25;
+// Set by buildSewerWater() for a Sewer round, null otherwise (reset at the
+// top of buildFacility() for every round, Sewer or not) -- movePlayer's
+// footstep accumulator and animate()'s per-frame tick both check this
+// before doing any ripple/splash work, so every other map pays nothing.
+let waterState = null;
+function buildSewerWater(spanX, spanZ) {
+  // The ripple "shader" is a plain 2D canvas used as a MeshStandardMaterial
+  // bumpMap: stamping a soft white blob at a mover's position and fading
+  // the whole canvas toward black a little every frame gives real lit,
+  // moving ripples (bump mapping reacts correctly to the facility's own
+  // point lights, direction included) without the cost of displacing an
+  // actual subdivided water mesh every frame -- the plane itself stays a
+  // single flat quad.
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = size;
+  const ctx = canvas.getContext('2d', { willReadFrequently: false });
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, size, size);
+  const texture = new THREE.CanvasTexture(canvas);
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0x173f38, transparent: true, opacity: 0.82, roughness: 0.3, metalness: 0.1,
+    bumpMap: texture, bumpScale: 0.18, depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(spanX + 4, spanZ + 4), mat);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.set(FACILITY_CENTER.x, SEWER_WATER_LEVEL, FACILITY_CENTER.z);
+  mesh.renderOrder = 1; // after the floor underneath it, so transparency blends correctly
+  facilityGroup.add(mesh);
+  waterState = {
+    mesh, ctx, texture, size,
+    minX: FACILITY_CENTER.x - (spanX + 4) / 2, maxX: FACILITY_CENTER.x + (spanX + 4) / 2,
+    minZ: FACILITY_CENTER.z - (spanZ + 4) / 2, maxZ: FACILITY_CENTER.z + (spanZ + 4) / 2,
+    trackers: new Map(), // mover object -> last {x, z} it was stamped at
+  };
+}
+// Draws one soft ripple at a world position into the water's ripple
+// canvas. `strength` scales both the blob's radius and brightness -- the
+// player's own footsteps (see advanceFootstep in movePlayer) use 1,
+// NPCs/the monster use a bit less so the player's own steps still read as
+// the most prominent ripples near the camera.
+function stampRipple(worldX, worldZ, strength) {
+  if (!waterState) return;
+  const { ctx, size, minX, maxX, minZ, maxZ } = waterState;
+  const u = (worldX - minX) / (maxX - minX);
+  const v = (worldZ - minZ) / (maxZ - minZ);
+  const cx = u * size, cy = v * size;
+  const r = 15 * strength;
+  const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+  grad.addColorStop(0, 'rgba(255,255,255,' + (0.55 * strength) + ')');
+  grad.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.globalCompositeOperation = 'lighter'; // overlapping ripples brighten instead of replacing each other
+  ctx.fillStyle = grad;
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.globalCompositeOperation = 'source-over';
+}
+// Called every frame from animate() while a Sewer round is active: fades
+// the ripple canvas toward black (old ripples disappear) and stamps a new
+// ripple for every bot/monster that's moved far enough since its last one
+// -- the player's own ripples are stamped separately, from its footstep
+// accumulator, so they land exactly on each footstep rather than once per
+// frame.
+function updateWaterRipples(dt) {
+  if (!waterState) return;
+  const { ctx, size, texture, trackers } = waterState;
+  ctx.globalAlpha = Math.min(1, dt * 2.2);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, size, size);
+  ctx.globalAlpha = 1;
+  texture.needsUpdate = true;
+
+  const movers = [];
+  for (const bot of bots) if (bot.alive) movers.push(bot.group);
+  if (monster && monster.group) movers.push(monster.group);
+  const seen = new Set();
+  for (const m of movers) {
+    seen.add(m);
+    const last = trackers.get(m);
+    if (!last) { trackers.set(m, { x: m.position.x, z: m.position.z }); continue; }
+    const d = Math.hypot(m.position.x - last.x, m.position.z - last.z);
+    if (d > 1.1) {
+      stampRipple(m.position.x, m.position.z, 0.7);
+      last.x = m.position.x; last.z = m.position.z;
+    }
+  }
+  // Drop trackers for movers that no longer exist (round ended, bot removed).
+  for (const key of trackers.keys()) if (!seen.has(key)) trackers.delete(key);
+}
+
+// A tiny procedural splash sound (no audio asset pipeline exists in this
+// project at all yet, so this is synthesized rather than sourced/licensed)
+// for the sloshing-footstep request below -- a short burst of band-passed
+// noise with a fast decay reads as a shallow-water splash. Lazily created
+// on first use since browsers block audio until a user gesture, which the
+// game already requires anyway (clicking to lock the pointer).
+let sewerAudioCtx = null;
+function getSewerAudioCtx() {
+  if (!sewerAudioCtx) {
+    const Ctor = window.AudioContext || window.webkitAudioContext;
+    if (!Ctor) return null;
+    sewerAudioCtx = new Ctor();
+  }
+  if (sewerAudioCtx.state === 'suspended') sewerAudioCtx.resume();
+  return sewerAudioCtx;
+}
+function playSplash(volume) {
+  const ctx = getSewerAudioCtx();
+  if (!ctx) return;
+  const dur = 0.22;
+  const bufferSize = Math.floor(ctx.sampleRate * dur);
+  const buffer = ctx.createBuffer(1, bufferSize, ctx.sampleRate);
+  const data = buffer.getChannelData(0);
+  for (let i = 0; i < bufferSize; i++) {
+    const t = i / bufferSize;
+    data[i] = (Math.random() * 2 - 1) * Math.pow(1 - t, 2.3);
+  }
+  const noise = ctx.createBufferSource();
+  noise.buffer = buffer;
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'bandpass';
+  filter.frequency.value = 850 + Math.random() * 500;
+  filter.Q.value = 0.7;
+  const gain = ctx.createGain();
+  gain.gain.value = volume;
+  noise.connect(filter).connect(gain).connect(ctx.destination);
+  noise.start();
+}
+// The player's own footstep cadence -- accumulates actual distance moved
+// (see movePlayer) and fires once per FOOTSTEP_STRIDE meters, regardless
+// of map. Only a Sewer round (waterState set) actually does anything with
+// it, so every other map pays nothing for this.
+let footstepAccum = 0;
+const FOOTSTEP_STRIDE = 1.3;
+function advanceFootstep(dist) {
+  footstepAccum += dist;
+  if (footstepAccum < FOOTSTEP_STRIDE) return;
+  footstepAccum = 0;
+  if (!waterState) return;
+  stampRipple(camera.position.x, camera.position.z, 1);
+  playSplash(0.16 + Math.random() * 0.07);
 }
 
 // The map-vote portals used to show a rendered top-down diagram of the
@@ -1987,6 +2150,7 @@ function buildFacility(mapData) {
   doors = [];
   cellNeighbors = new Map();
   facilityLights = [];
+  waterState = null; // only Sewer (see isSewer below) rebuilds this
   // Every floor-level prop (scattered crate/minecart, author-placed
   // barrel/worklight/crate) is tracked here as it's created so a final
   // safety pass, right before buildFacility() returns, can guarantee no
@@ -2001,7 +2165,14 @@ function buildFacility(mapData) {
   // flickering lights, mine-cart props, and gate doors (see each below)
   // instead of Starter Facility's hazard-stripe panel doors.
   const isMines = mapData.name === 'Mines';
-  scene.fog = isMines ? new THREE.Fog(0x030303, 5, 32) : new THREE.Fog(0x08090c, 10, 65);
+  // Sewer: a third map (see ensureSewerMap) that reuses the same facility
+  // builder but swaps in damp mossy-brick/concrete textures, a murky green
+  // fog, and a partial water fill with sloshing footsteps and movement
+  // ripples (see the isSewer water-plane block further down).
+  const isSewer = mapData.name === 'Sewer';
+  scene.fog = isMines ? new THREE.Fog(0x030303, 5, 32)
+    : isSewer ? new THREE.Fog(0x0a1410, 6, 40)
+    : new THREE.Fog(0x08090c, 10, 65);
 
   GRID_W = mapData.width;
   GRID_H = mapData.height;
@@ -2016,6 +2187,8 @@ function buildFacility(mapData) {
   // mine shaft, no matter how the geometry around it changed.
   const floorMat = isMines
     ? makePbrMaterial('dirt', (spanX + 4) / 3, (spanZ + 4) / 3, { roughness: 1 })
+    : isSewer
+    ? makePbrMaterial('concrete_floor_damaged_01', (spanX + 4) / 4, (spanZ + 4) / 4, { roughness: 0.85 })
     : makePbrMaterial('worn_tile_floor', (spanX + 4) / 4, (spanZ + 4) / 4, { roughness: 0.5, metalness: 0.1 });
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(spanX + 4, spanZ + 4), floorMat);
   floor.rotation.x = -Math.PI / 2;
@@ -2025,6 +2198,8 @@ function buildFacility(mapData) {
 
   const ceilingMat = isMines
     ? makePbrMaterial('rock_face', spanX / 4, spanZ / 4, { roughness: 1 })
+    : isSewer
+    ? makePbrMaterial('concrete_moss', spanX / 4, spanZ / 4, { roughness: 1 })
     : (() => {
         const ceilingTex = makeMottledTexture('#28282c', { speckles: 1800, streaks: 20 });
         ceilingTex.repeat.set(spanX / 5, spanZ / 5);
@@ -2035,11 +2210,15 @@ function buildFacility(mapData) {
   ceiling.position.set(FACILITY_CENTER.x, WALL_HEIGHT, FACILITY_CENTER.z);
   facilityGroup.add(ceiling);
 
+  if (isSewer) buildSewerWater(spanX, spanZ);
+
   // Mines walls use the same real dirt texture as its corner-fill rock
   // (see the isMines block below) rather than Starter Facility's
   // concrete blocks -- a dug dirt tunnel, not a poured-concrete corridor.
   const wallMat = isMines
     ? makePbrMaterial('excavated_soil_wall', CELL_SIZE / 2.2, WALL_HEIGHT / 2.2, { roughness: 1 })
+    : isSewer
+    ? makePbrMaterial('brick_moss_001', CELL_SIZE / 2.2, WALL_HEIGHT / 2.2, { roughness: 0.9 })
     : makePbrMaterial('concrete_block_wall', CELL_SIZE / 2.2, WALL_HEIGHT / 2.2, { roughness: 0.95 });
   const baseboardMat = new THREE.MeshStandardMaterial({ color: 0x1c1b19, roughness: 0.4, metalness: 0.2 });
   // Wall segments and baseboards are collected here and merged into just
@@ -3003,6 +3182,7 @@ function animate() {
 
   if (currentArea === 'facility') {
     tickDoors(dt);
+    updateWaterRipples(dt);
     for (const fl of facilityLights) {
       fl.light.intensity = fl.erratic
         // Mines: two mismatched sine frequencies plus an occasional sharp
@@ -3046,6 +3226,7 @@ function animate() {
 
 ensureStarterMap();
 ensureMinesMap();
+ensureSewerMap();
 buildLobby();
 camera.position.copy(lobbySpawnPoint());
 buildViewModel();

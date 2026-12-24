@@ -15,6 +15,9 @@ resolution or a normal/roughness variant if needed.
 | `excavated_soil_wall_*` | https://polyhaven.com/a/excavated_soil_wall | Mines walls |
 | `rock_face_*` | https://polyhaven.com/a/rock_face | Mines ceiling |
 | `dirt_*` | https://polyhaven.com/a/dirt | Mines floor |
+| `brick_moss_001_*` | https://polyhaven.com/a/brick_moss_001 | Sewer walls |
+| `concrete_moss_*` | https://polyhaven.com/a/concrete_moss | Sewer ceiling |
+| `concrete_floor_damaged_01_*` | https://polyhaven.com/a/concrete_floor_damaged_01 | Sewer floor |
 
 `_diff` = diffuse/color, `_nor_gl` = OpenGL-convention normal map (the
 convention three.js's `normalMap` expects), `_rough` = roughness, `_metal`
