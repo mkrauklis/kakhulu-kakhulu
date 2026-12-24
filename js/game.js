@@ -95,47 +95,50 @@ function distanceXZ(a, b) {
 }
 
 /* ================= real (CC0) PBR texture materials ================= */
-// Unlike every other material in this file (all procedurally generated
-// on a <canvas>, see below), crates and barrels use real downloaded
-// photo textures under textures/ -- diffuse + OpenGL-convention normal
-// + roughness maps, all CC0 (public domain, no attribution required)
-// from Poly Haven (polyhaven.com/a/wood_planks, polyhaven.com/a/
-// rusty_metal_02). A flat-colored box/cylinder read as an obviously
-// fake "shaded primitive" even with shadows on; real surface detail
-// (grain, rust, scratches) is what actually sells a prop as solid.
+// Unlike most materials in this file (still procedurally generated on a
+// <canvas>, see below -- ceilings and the small metal/emissive door
+// trim details), crates, barrels, walls, floors, and door frames use
+// real downloaded photo textures under textures/ -- diffuse + OpenGL-
+// convention normal + roughness (+ metalness, for metal_plate_02) maps,
+// all CC0 (public domain, no attribution required) from Poly Haven; see
+// textures/CREDITS.md for the exact source page of each. A flat-colored
+// box read as an obviously fake "shaded primitive" even with shadows
+// on; real surface detail (grain, rust, grout lines, scratches) is what
+// actually sells a prop or surface as solid.
 const textureLoader = new THREE.TextureLoader();
-function loadTiledTexture(url, repeat, isColorMap) {
+function loadTiledTexture(url, repeatX, repeatY, isColorMap) {
   const tex = textureLoader.load(url);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(repeat, repeat);
+  tex.repeat.set(repeatX, repeatY != null ? repeatY : repeatX);
   if (isColorMap) tex.encoding = THREE.sRGBEncoding;
   return tex;
 }
-function makeWoodCrateMaterial() {
-  return new THREE.MeshStandardMaterial({
-    map: loadTiledTexture('textures/wood_planks_diff_1k.jpg', 1.5, true),
-    normalMap: loadTiledTexture('textures/wood_planks_nor_gl_1k.jpg', 1.5),
-    roughnessMap: loadTiledTexture('textures/wood_planks_rough_1k.jpg', 1.5),
-    roughness: 1,
+// baseName_diff/_nor_gl/_rough(/_metal)_1k.jpg under textures/, tiled
+// repeatX x repeatY times. A fresh set of Texture instances is created
+// per call (never cached/shared) since each surface this is used on
+// needs its own repeat count sized to its own real-world span.
+function makePbrMaterial(baseName, repeatX, repeatY, opts) {
+  opts = opts || {};
+  const mat = new THREE.MeshStandardMaterial({
+    map: loadTiledTexture(`textures/${baseName}_diff_1k.jpg`, repeatX, repeatY, true),
+    normalMap: loadTiledTexture(`textures/${baseName}_nor_gl_1k.jpg`, repeatX, repeatY),
+    roughnessMap: loadTiledTexture(`textures/${baseName}_rough_1k.jpg`, repeatX, repeatY),
+    roughness: opts.roughness != null ? opts.roughness : 1,
+    metalness: opts.metalness || 0,
   });
+  if (opts.metalMap) mat.metalnessMap = loadTiledTexture(`textures/${baseName}_metal_1k.jpg`, repeatX, repeatY);
+  return mat;
 }
-function makeRustyBarrelMaterial() {
-  return new THREE.MeshStandardMaterial({
-    map: loadTiledTexture('textures/rusty_metal_02_diff_1k.jpg', 1, true),
-    normalMap: loadTiledTexture('textures/rusty_metal_02_nor_gl_1k.jpg', 1),
-    roughnessMap: loadTiledTexture('textures/rusty_metal_02_rough_1k.jpg', 1),
-    roughness: 1,
-    metalness: 0.5,
-  });
-}
-// Built once, shared by every crate/barrel across the lobby and every
-// facility (random ambient debris and author-placed decor alike).
-const sharedCrateMat = makeWoodCrateMaterial();
-const sharedBarrelMat = makeRustyBarrelMaterial();
+// Shared (one Texture/material instance reused everywhere) since every
+// crate/barrel/door-frame is roughly the same real-world scale, unlike
+// walls/floors below which each need their own per-surface repeat.
+const sharedCrateMat = makePbrMaterial('wood_planks', 1.5, 1.5);
+const sharedBarrelMat = makePbrMaterial('rusty_metal_02', 1, 1, { metalness: 0.5 });
+const sharedDoorFrameMat = makePbrMaterial('metal_plate_02', 2, 2, { metalness: 0.8, metalMap: true });
 
 /* ================= procedural canvas textures ================= */
 // No external image assets -- same "no build step" convention as the
-// sky gradient above, just for wall/floor/ceiling/door materials too.
+// sky gradient above, just for ceilings and small trim/detail materials.
 
 function makeMottledTexture(baseHex, opts) {
   opts = opts || {};
@@ -162,32 +165,6 @@ function makeMottledTexture(baseHex, opts) {
       ctx.fillStyle = `rgba(0,0,0,${0.03 + Math.random() * 0.09})`;
       ctx.fillRect(x, 0, w, size);
     }
-  }
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  return tex;
-}
-
-function makeFloorTexture(baseHex, tilesPerTexture) {
-  const size = 384;
-  const canvas = document.createElement('canvas');
-  canvas.width = size; canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  ctx.fillStyle = baseHex;
-  ctx.fillRect(0, 0, size, size);
-  for (let i = 0; i < 3000; i++) {
-    const x = Math.random() * size, y = Math.random() * size;
-    const dark = Math.random() < 0.6;
-    ctx.fillStyle = dark ? `rgba(0,0,0,${0.04 + Math.random() * 0.14})` : `rgba(255,255,255,${0.03 + Math.random() * 0.08})`;
-    ctx.fillRect(x, y, 1 + Math.random() * 2, 1 + Math.random() * 2);
-  }
-  ctx.strokeStyle = 'rgba(0,0,0,0.4)';
-  ctx.lineWidth = 2;
-  const n = tilesPerTexture || 4;
-  for (let i = 0; i <= n; i++) {
-    const p = (i * size) / n;
-    ctx.beginPath(); ctx.moveTo(p, 0); ctx.lineTo(p, size); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(0, p); ctx.lineTo(size, p); ctx.stroke();
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
@@ -934,8 +911,7 @@ function buildComposedDoor(orientation, spanLength, height, panelMaterial, withW
   // 'horizontal' doors. Frame and panel are NOT concentric -- the panel
   // is offset outward so it visibly pokes out past the frame's front
   // face instead of being hidden entirely inside it.
-  const frameMat = new THREE.MeshStandardMaterial({ color: 0x2c2a26, roughness: 0.45, metalness: 0.65 });
-  const frame = new THREE.Mesh(new THREE.BoxGeometry(thickness, height, spanLength + 0.14), frameMat);
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(thickness, height, spanLength + 0.14), sharedDoorFrameMat);
   group.add(frame);
 
   // The panel is centered on the frame but made THICKER than it, so it
@@ -1238,9 +1214,7 @@ function buildLobby() {
   lobbyColliders = [];
   interactables = [];
 
-  const lobbyFloorTex = makeFloorTexture('#4c4c50', 4);
-  lobbyFloorTex.repeat.set(LOBBY_SIZE.x / 4, LOBBY_SIZE.z / 4);
-  const floorMat = new THREE.MeshStandardMaterial({ map: lobbyFloorTex, roughness: 0.95 });
+  const floorMat = makePbrMaterial('worn_tile_floor', LOBBY_SIZE.x / 4, LOBBY_SIZE.z / 4, { roughness: 0.85 });
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(LOBBY_SIZE.x, LOBBY_SIZE.z), floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.receiveShadow = true;
@@ -1253,10 +1227,8 @@ function buildLobby() {
   ceiling.position.y = WALL_HEIGHT * 1.4;
   lobbyGroup.add(ceiling);
 
-  const lobbyWallTex = makeMottledTexture('#847e72', { speckles: 2400, streaks: 12 });
-  lobbyWallTex.repeat.set(LOBBY_SIZE.x / 3, (WALL_HEIGHT * 1.4) / 2.2);
-  const wallMat = new THREE.MeshStandardMaterial({ map: lobbyWallTex, roughness: 0.9 });
-  const lobbyBaseboardMat = new THREE.MeshStandardMaterial({ color: 0x1c1b19, roughness: 0.8 });
+  const wallMat = makePbrMaterial('concrete_block_wall', LOBBY_SIZE.x / 3, (WALL_HEIGHT * 1.4) / 2.2, { roughness: 0.95 });
+  const lobbyBaseboardMat = new THREE.MeshStandardMaterial({ color: 0x1c1b19, roughness: 0.4, metalness: 0.2 });
   function wall(cx, cz, sizeX, sizeZ) {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(sizeX, WALL_HEIGHT * 1.4, sizeZ), wallMat);
     mesh.position.set(cx, (WALL_HEIGHT * 1.4) / 2, cz);
@@ -1374,11 +1346,9 @@ function buildFacility(mapData) {
   BASE_Z = FACILITY_CENTER.z - (CELL_SIZE * GRID_H) / 2;
 
   const spanX = CELL_SIZE * GRID_W, spanZ = CELL_SIZE * GRID_H;
-  const floorTex = makeFloorTexture('#2e2e32', 4);
-  floorTex.repeat.set((spanX + 4) / 4, (spanZ + 4) / 4);
   // Lower roughness + a touch of metalness than the lobby floor -- a damp,
   // faintly reflective sheen under the facility's point lights.
-  const floorMat = new THREE.MeshStandardMaterial({ map: floorTex, roughness: 0.38, metalness: 0.1 });
+  const floorMat = makePbrMaterial('worn_tile_floor', (spanX + 4) / 4, (spanZ + 4) / 4, { roughness: 0.5, metalness: 0.1 });
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(spanX + 4, spanZ + 4), floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(FACILITY_CENTER.x, 0, FACILITY_CENTER.z);
@@ -1393,10 +1363,8 @@ function buildFacility(mapData) {
   ceiling.position.set(FACILITY_CENTER.x, WALL_HEIGHT, FACILITY_CENTER.z);
   facilityGroup.add(ceiling);
 
-  const wallTex = makeMottledTexture('#716c62', { speckles: 2600, streaks: 16 });
-  wallTex.repeat.set(CELL_SIZE / 2.2, WALL_HEIGHT / 2.2);
-  const wallMat = new THREE.MeshStandardMaterial({ map: wallTex, roughness: 0.92 });
-  const baseboardMat = new THREE.MeshStandardMaterial({ color: 0x1c1b19, roughness: 0.8 });
+  const wallMat = makePbrMaterial('concrete_block_wall', CELL_SIZE / 2.2, WALL_HEIGHT / 2.2, { roughness: 0.95 });
+  const baseboardMat = new THREE.MeshStandardMaterial({ color: 0x1c1b19, roughness: 0.4, metalness: 0.2 });
   function buildWallSegment(cx, cz, orientation) {
     const sizeX = orientation === 'vertical' ? WALL_THICKNESS : CELL_SIZE;
     const sizeZ = orientation === 'vertical' ? CELL_SIZE : WALL_THICKNESS;
