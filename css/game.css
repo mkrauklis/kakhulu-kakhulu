@@ -216,8 +216,9 @@ canvas.game-canvas {
 .wardrobe-row.equipped { background: #2d6b44; }
 .wardrobe-row.locked { color: #7c7c82; }
 .wardrobe-swatch {
-  display: inline-block; width: 14px; height: 14px; border-radius: 3px; margin-right: 0.5rem;
-  vertical-align: middle;
+  display: inline-block; width: 48px; height: 48px; border-radius: 6px; margin-right: 0.7rem;
+  vertical-align: middle; flex-shrink: 0;
+  background-size: contain; background-repeat: no-repeat; background-position: center bottom;
 }
 
 /* ---------------- map console ---------------- */

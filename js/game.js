@@ -387,7 +387,10 @@ function loadSave() {
   let data = null;
   try { data = JSON.parse(localStorage.getItem(STORAGE_KEY)); } catch (e) { data = null; }
   if (!data || typeof data !== 'object') data = {};
-  data.currency = data.currency || 0;
+  // Infinite currency by direct request -- Infinity minus any finite
+  // ROLL_PRICE stays Infinity, so every "enough currency?" check below
+  // passes forever without having to special-case the roll/shop logic.
+  data.currency = Infinity;
   data.ownedHazmatSkins = data.ownedHazmatSkins || {};
   data.ownedHazmatSkins.usual = true;
   data.equippedHazmatSkin = data.equippedHazmatSkin || 'usual';
@@ -457,7 +460,8 @@ function addCurrency(amount) {
   updateCurrencyDisplay();
 }
 function updateCurrencyDisplay() {
-  document.getElementById('currency-display').textContent = save.currency + ' Currency';
+  const shown = save.currency === Infinity ? '\u221e' : save.currency;
+  document.getElementById('currency-display').textContent = shown + ' Currency';
 }
 
 /* ================= shop / wardrobe UI (plain DOM) ================= */
@@ -503,6 +507,63 @@ document.getElementById('shop-close').addEventListener('click', closeShopModal);
 function hexToCss(color) {
   return '#' + color.toString(16).padStart(6, '0');
 }
+
+/* ---- wardrobe skin thumbnails ---- */
+// A flat color chip doesn't show what a skin actually looks like once
+// there's more going on than one solid color (accent trim, eye glow,
+// accessories) -- so each row gets a real rendered thumbnail instead,
+// produced by its own tiny offscreen renderer/scene (not the main
+// `renderer`/`scene`: those keep running the lobby's animate() loop
+// behind the shop modal, so borrowing them here would show up as a
+// one-frame flicker/resize on the real canvas) and cached forever as a
+// data URL, since skin definitions never change at runtime. Monster
+// thumbnails always go through buildMonsterMeshProcedural, never
+// buildMonsterMesh/buildMonsterMeshFromModel -- that path reparents and
+// repaints the single shared glTF monster instance in place rather than
+// cloning it, so calling it here would rip the real in-round monster out
+// of the scene (and repaint its live materials) just to draw a thumbnail.
+const THUMB_SIZE = 96;
+const thumbRenderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+thumbRenderer.setSize(THUMB_SIZE, THUMB_SIZE);
+thumbRenderer.setPixelRatio(1);
+const thumbScene = new THREE.Scene();
+const thumbCamera = new THREE.PerspectiveCamera(32, 1, 0.1, 10);
+thumbScene.add(new THREE.AmbientLight(0xffffff, 0.8));
+const thumbKeyLight = new THREE.DirectionalLight(0xffffff, 1.1);
+thumbKeyLight.position.set(1.1, 2, 1.6);
+thumbScene.add(thumbKeyLight);
+const thumbFillLight = new THREE.DirectionalLight(0xffffff, 0.4);
+thumbFillLight.position.set(-1.2, 0.6, 1.2);
+thumbScene.add(thumbFillLight);
+
+const skinThumbCache = {};
+function disposeThumbMesh(mesh) {
+  mesh.traverse((o) => {
+    if (!o.isMesh) return;
+    o.geometry.dispose();
+    const mats = Array.isArray(o.material) ? o.material : [o.material];
+    mats.forEach((m) => m && m.dispose());
+  });
+}
+function renderSkinThumbnail(cacheKey, buildMesh) {
+  if (skinThumbCache[cacheKey]) return skinThumbCache[cacheKey];
+  const mesh = buildMesh();
+  thumbScene.add(mesh);
+  thumbCamera.position.set(0, 1.3, 3.3);
+  thumbCamera.lookAt(0, 0.9, 0);
+  thumbRenderer.render(thumbScene, thumbCamera);
+  const url = thumbRenderer.domElement.toDataURL('image/png');
+  skinThumbCache[cacheKey] = url;
+  thumbScene.remove(mesh);
+  disposeThumbMesh(mesh);
+  return url;
+}
+function hazmatThumbnail(def) {
+  return renderSkinThumbnail('hazmat:' + def.id, () => buildHazmatBotMesh(def.color));
+}
+function monsterThumbnail(def) {
+  return renderSkinThumbnail('monster:' + def.id, () => buildMonsterMeshProcedural(def));
+}
 function formatOdds(definitions) {
   const pool = definitions.filter(isAvailable);
   const total = pool.reduce((s, d) => s + d.weight, 0);
@@ -511,7 +572,7 @@ function formatOdds(definitions) {
     return `${d.name} (${d.rarity}): ${pct}%${d.seasonal ? '  [Holiday]' : ''}`;
   }).join('\n');
 }
-function renderWardrobe(containerId, definitions, owned, equippedId, onEquip) {
+function renderWardrobe(containerId, definitions, owned, equippedId, onEquip, getThumbnail) {
   const container = document.getElementById(containerId);
   container.innerHTML = '';
   for (const def of definitions) {
@@ -521,7 +582,8 @@ function renderWardrobe(containerId, definitions, owned, equippedId, onEquip) {
     row.className = 'wardrobe-row ' + (isEquipped ? 'equipped' : isOwned ? 'owned' : 'locked');
     const swatch = document.createElement('span');
     swatch.className = 'wardrobe-swatch';
-    swatch.style.background = hexToCss(def.color);
+    swatch.style.backgroundColor = hexToCss(def.color);
+    swatch.style.backgroundImage = `url(${getThumbnail(def)})`;
     row.appendChild(swatch);
     const label = document.createElement('span');
     label.style.flex = '1';
@@ -544,13 +606,13 @@ function refreshShopUI() {
     saveGame();
     applyViewModelSkin();
     refreshShopUI();
-  });
+  }, hazmatThumbnail);
   renderWardrobe('monster-wardrobe', MONSTER_SKINS, save.ownedMonsterSkins, save.equippedMonsterSkin, (id) => {
     save.equippedMonsterSkin = id;
     saveGame();
     applyViewModelSkin();
     refreshShopUI();
-  });
+  }, monsterThumbnail);
   updateCurrencyDisplay();
 }
 document.getElementById('roll-hazmat').addEventListener('click', () => {
