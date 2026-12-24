@@ -52,6 +52,13 @@ substitute for "sometimes you're the monster."
 - **E** -- interact (open the shop/consoles, close a nearby door)
 - **Esc** -- pause / release the mouse
 
+## Testing
+
+Add `?role=monster` or `?role=survivor` to the URL to force that role on
+every round instead of rolling it against Lobby Size -- useful for
+checking a model/visual change without repeatedly re-entering a map and
+waiting out the post-round cooldown for the dice to land right.
+
 ## Skins
 
 Spend 50 currency at the Shop kiosk to roll a random skin from a

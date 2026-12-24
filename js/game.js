@@ -22,6 +22,12 @@ function boot() {
 
 const K = window.KKMapLogic;
 
+// Testing aid: ?role=monster or ?role=survivor in the URL forces that
+// role on every round instead of rolling it, so a model/visual change
+// can be checked immediately without repeatedly re-entering a map and
+// waiting out the post-round cooldown for the dice to land right.
+const DEBUG_FORCE_ROLE = new URLSearchParams(window.location.search).get('role');
+
 const scene = new THREE.Scene();
 scene.background = makeSkyGradientTexture('#05060a', '#14151c');
 
@@ -1787,7 +1793,9 @@ function playTransition(setupFn, title, subtitle) {
 
 function enterMap(mapData) {
   if (Date.now() < lobbyCooldownUntil) return; // locked out during the post-round cooldown
-  const role = K.pickRole(save.lobbySize);
+  const role = (DEBUG_FORCE_ROLE === 'monster' || DEBUG_FORCE_ROLE === 'survivor')
+    ? DEBUG_FORCE_ROLE
+    : K.pickRole(save.lobbySize);
   if (role === 'monster') startMonsterRound(mapData);
   else startSurvivorRound(mapData);
 }
