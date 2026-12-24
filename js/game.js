@@ -22,6 +22,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeBufferGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.js';
 
 function boot() {
 
@@ -284,6 +285,120 @@ Promise.all([
   root.add(eyeLight);
   monsterModel = { root, skeletonMat, glowMat, walkClip, mixer: null, eyeLight };
 }).catch((err) => console.error('Monster model failed to load, falling back to the procedural mesh:', err));
+
+/* ================= real glTF hazmat survivor model ================= */
+// "Character_Hazmat" from Quaternius's Toon Shooter Kit (see
+// models/quaternius-hazmat/CREDITS.md for the source/license -- it's not
+// CC0, but its terms permit exactly this: ship it as part of this game).
+// Used two ways from the one loaded template:
+//  - Survivor bots (buildHazmatMeshFromModel): the full rigged body,
+//    cloned per bot via SkeletonUtils since (unlike the single monster)
+//    several can be alive on screen at once.
+//  - The first-person view-model hands (buildHazmatArmsViewModel): the
+//    SAME body mesh's geometry, but filtered down to only the triangles
+//    whose dominant skin weight belongs to an arm/hand bone (see
+//    filterSkinnedMeshToBones) -- this project has no 3D editing tool to
+//    cut "just the arms" out of a single-mesh body by hand, so the cut is
+//    done in code instead, off the real skin weights already baked into
+//    the file. The filtered mesh still carries the model's full skeleton,
+//    so the kit's own "_Shoot" animations (arms raised, as if aiming a
+//    weapon this game doesn't actually give the player) double as a
+//    ready-made first-person idle/walk pose.
+function filterSkinnedMeshToBones(sourceMesh, boneNameSet) {
+  const skeleton = sourceMesh.skeleton;
+  const boneAllowed = skeleton.bones.map((b) => boneNameSet.has(b.name));
+  const geom = sourceMesh.geometry;
+  // Raw .array indexing rather than getComponent (which -- confirmed
+  // against three.js r149's own source -- is a Vector2 method, not a
+  // BufferAttribute one): works the same for a plain or normalized
+  // attribute, and only relative weight order matters here anyway.
+  const skinIndexAttr = geom.attributes.skinIndex;
+  const skinWeightAttr = geom.attributes.skinWeight;
+  const vertexCount = geom.attributes.position.count;
+  const vertexAllowed = new Uint8Array(vertexCount);
+  for (let i = 0; i < vertexCount; i++) {
+    let bestW = -1, bestB = 0;
+    for (let k = 0; k < 4; k++) {
+      const w = skinWeightAttr.array[i * skinWeightAttr.itemSize + k];
+      if (w > bestW) { bestW = w; bestB = skinIndexAttr.array[i * skinIndexAttr.itemSize + k]; }
+    }
+    vertexAllowed[i] = boneAllowed[bestB] ? 1 : 0;
+  }
+  const srcIndex = geom.index.array;
+  const newIndex = [];
+  for (let i = 0; i < srcIndex.length; i += 3) {
+    const a = srcIndex[i], b = srcIndex[i + 1], c = srcIndex[i + 2];
+    // Keep a triangle only when all 3 corners are arm-dominant -- a
+    // partial triangle at the shoulder seam is dropped rather than left
+    // stretching back toward the (invisible) torso.
+    if (vertexAllowed[a] && vertexAllowed[b] && vertexAllowed[c]) newIndex.push(a, b, c);
+  }
+  const newGeom = geom.clone();
+  newGeom.setIndex(newIndex);
+  const mesh = new THREE.SkinnedMesh(newGeom, sourceMesh.material);
+  mesh.bindMode = sourceMesh.bindMode;
+  mesh.bind(skeleton, sourceMesh.bindMatrix);
+  return mesh;
+}
+const HAZMAT_WEAPON_NODE_NAMES = [
+  'AK', 'GrenadeLauncher', 'Knife_1', 'Knife_2', 'Pistol', 'Revolver', 'Revolver_Small',
+  'RocketLauncher', 'ShortCannon', 'Shotgun', 'Shovel', 'SMG', 'Sniper', 'Sniper_2',
+];
+const HAZMAT_ARM_BONE_NAMES = new Set([
+  'ShoulderL', 'UpperArmL', 'LowerArmL', 'Pinky1L', 'Pinky2L', 'Pinky3L', 'Middle1L', 'Middle2L',
+  'Middle3L', 'Index1L', 'Index2L', 'Index3L', 'Thumb1L', 'Thumb2L',
+  'ShoulderR', 'UpperArmR', 'LowerArmR', 'Pinky1R', 'Pinky2R', 'Pinky3R', 'Middle1R', 'Middle2R',
+  'Middle3R', 'Index1R', 'Index2R', 'Index3R', 'Thumb1R', 'Thumb2R',
+]);
+let hazmatModel = null; // { root, animations, groundOffset, armsRoot, mainMatName }
+gltfLoader.load('models/quaternius-hazmat/Character_Hazmat.glb', (gltf) => { // onLoad; onError is the 4th arg below, GLTFLoader.load isn't promise-returning
+  const root = gltf.scene;
+  root.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  for (const name of HAZMAT_WEAPON_NODE_NAMES) {
+    const node = root.getObjectByName(name);
+    if (node) node.visible = false;
+  }
+  root.updateMatrixWorld(true);
+  const footPos = new THREE.Vector3();
+  root.getObjectByName('FootL').getWorldPosition(footPos);
+
+  // Build the arms-only view-model once, from its own full SkeletonUtils
+  // clone of the template (so it has its own independent, already-correctly-
+  // bound skeleton to animate -- no manual bone remapping needed) with each
+  // body mesh swapped for its filtered, arm-only cut in place. Only ever
+  // built once since there's only ever one first-person view-model.
+  const armsSkeletonRoot = cloneSkeleton(root);
+  for (const name of ['Cube002', 'Cube002_1', 'Cube002_2']) { // the body (non-head) skinned meshes
+    const orig = armsSkeletonRoot.getObjectByName(name);
+    if (!orig) continue;
+    const filtered = filterSkinnedMeshToBones(orig, HAZMAT_ARM_BONE_NAMES);
+    filtered.name = orig.name;
+    orig.parent.add(filtered);
+    orig.parent.remove(orig);
+  }
+  // The head meshes and every weapon prop stay in the hierarchy (so the
+  // same skeleton/animations still work) but shouldn't render here --
+  // only arm/hand geometry belongs in a first-person view.
+  for (const name of ['Cube006', 'Cube006_1', ...HAZMAT_WEAPON_NODE_NAMES]) {
+    const node = armsSkeletonRoot.getObjectByName(name);
+    if (node) node.visible = false;
+  }
+
+  hazmatModel = {
+    root, animations: gltf.animations, groundOffset: -footPos.y, armsRoot: armsSkeletonRoot,
+  };
+
+  // viewModelGroup is built synchronously at module load (see
+  // buildViewModel()'s own call below) and this GLTFLoader callback fires
+  // well after that -- so swap the procedural gloves for the real
+  // view-model hands here, once they're actually ready, rather than
+  // buildViewModel() waiting on or guessing at a load that hasn't
+  // resolved yet.
+  const hazmatArms = buildHazmatArmsViewModel(); // comes pre-positioned, see its own comment
+  viewModelGroup.add(hazmatArms);
+  viewModelGroup.userData.hazmatArms = hazmatArms;
+  applyViewModelSkin();
+}, undefined, (err) => console.error('Hazmat survivor model failed to load, falling back to the procedural mesh:', err));
 
 /* ================= procedural canvas textures ================= */
 // No external image assets -- same "no build step" convention as the
@@ -903,11 +1018,18 @@ function buildViewModel() {
   viewModelGroup.userData.rightGlove = rightGlove;
   viewModelGroup.userData.leftClaw = leftClaw;
   viewModelGroup.userData.rightClaw = rightClaw;
+  viewModelGroup.userData.hazmatArms = null; // filled in once hazmatModel finishes loading, see its own loading comment
 }
+// If the real glTF hazmat arms view-model has finished loading, it takes
+// over from the procedural gloves (which stay built either way, as the
+// fallback for however long the model takes to load, or forever if it
+// fails) -- same real-model-over-procedural precedence as buildHazmatMesh.
 function applyViewModelSkin() {
   const monsterMode = mode === 'monster';
-  viewModelGroup.userData.leftGlove.visible = !monsterMode;
-  viewModelGroup.userData.rightGlove.visible = !monsterMode;
+  const hazmatArms = viewModelGroup.userData.hazmatArms;
+  viewModelGroup.userData.leftGlove.visible = !monsterMode && !hazmatArms;
+  viewModelGroup.userData.rightGlove.visible = !monsterMode && !hazmatArms;
+  if (hazmatArms) hazmatArms.visible = !monsterMode;
   viewModelGroup.userData.leftClaw.visible = monsterMode;
   viewModelGroup.userData.rightClaw.visible = monsterMode;
   if (monsterMode) {
@@ -918,6 +1040,7 @@ function applyViewModelSkin() {
     const def = HAZMAT_BY_ID[save.equippedHazmatSkin] || HAZMAT_SKINS[0];
     viewModelGroup.userData.leftGlove.userData.accentMat.color.setHex(def.color);
     viewModelGroup.userData.rightGlove.userData.accentMat.color.setHex(def.color);
+    if (hazmatArms) hazmatArms.userData.accentMat.color.setHex(def.color);
   }
 }
 
@@ -1193,6 +1316,99 @@ function buildHazmatBotMesh(accentColor) {
   group.userData.legs = legs;
   group.userData.arms = arms;
   return enableShadows(group);
+}
+
+// Picks the real glTF hazmat model (see its loading comment) when it's
+// ready, same load-or-fallback pattern as buildMonsterMesh/monsterModel --
+// wardrobe thumbnails (renderSkinThumbnail('hazmat:'...)) deliberately
+// keep using the plain procedural buildHazmatBotMesh above regardless,
+// same as monster thumbnails always use buildMonsterMeshProcedural: a
+// shop icon doesn't need the real model, and thumbnails render before
+// this model is guaranteed to have finished loading anyway.
+function buildHazmatMesh() {
+  if (hazmatModel) return buildHazmatMeshFromModel();
+  return buildHazmatBotMesh();
+}
+// Clones (SkeletonUtils, not plain Object3D.clone -- see hazmatModel's own
+// loading comment for why) the real glTF hazmat body per bot, since unlike
+// the single monster several survivor bots can be alive on screen at once.
+function buildHazmatMeshFromModel() {
+  const root = cloneSkeleton(hazmatModel.root);
+  root.position.y += hazmatModel.groundOffset;
+  root.traverse((o) => { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+  const walkClip = hazmatModel.animations.find((a) => a.name === 'Walk');
+  const idleClip = hazmatModel.animations.find((a) => a.name === 'Idle');
+  const mixer = new THREE.AnimationMixer(root);
+  const idleAction = mixer.clipAction(idleClip);
+  const walkAction = mixer.clipAction(walkClip);
+  idleAction.play();
+
+  const group = new THREE.Group();
+  group.add(root);
+  group.userData.isModel = true;
+  group.userData.mixer = mixer;
+  group.userData.idleAction = idleAction;
+  group.userData.walkAction = walkAction;
+  group.userData.moving = false;
+  return group;
+}
+// Cross-fades a model-based hazmat bot between its Idle/Walk clips when
+// its moving state changes, and always advances the mixer -- the
+// procedural fallback's own animateWalkCycle has no equivalent state to
+// track since it just computes a swing angle fresh from nowSec every call.
+function tickHazmatModelAnim(userData, moving, dt) {
+  const mixer = userData.mixer;
+  if (!mixer) return;
+  if (moving !== userData.moving) {
+    userData.moving = moving;
+    const from = moving ? userData.idleAction : userData.walkAction;
+    const to = moving ? userData.walkAction : userData.idleAction;
+    to.reset().play();
+    from.crossFadeTo(to, 0.2, false);
+  }
+  mixer.update(dt);
+}
+
+// First-person hazmat hands built from the real model's own arms-only cut
+// (hazmatModel.armsRoot -- see its loading comment), replacing the old
+// fully-procedural buildGloveGroup. Only ever called once (there's only
+// one local player), unlike buildHazmatMeshFromModel which clones per bot.
+// Posed by hand rather than played from one of the kit's own clips: every
+// "_Shoot" animation grips an imaginary two-handed weapon, which bends the
+// two arms quite differently from each other (one hand forward on a
+// handguard, one back on a trigger grip) -- fine for a held rifle, but
+// asymmetric and off-center with no weapon model there to justify it. The
+// rotations below instead give both arms the same elbows-bent, hands-
+// raised-together stance, the generic "FPS hands with nothing to hold"
+// silhouette -- found by posing the live, already-filtered view-model in
+// the browser until both hands sat centered and symmetric in frame.
+function buildHazmatArmsViewModel() {
+  const root = hazmatModel.armsRoot;
+  function setRot(name, x, y, z) { root.getObjectByName(name).rotation.set(x, y, z); }
+  setRot('ShoulderR', -0.10, -0.05, 0.51);
+  setRot('UpperArmR', -1.65, -0.33, 1.49);
+  setRot('LowerArmR', 0.26, -0.36, 1.46);
+  setRot('ShoulderL', -0.10, 0.05, -0.51);
+  setRot('UpperArmL', -1.65, 0.33, -1.49);
+  setRot('LowerArmL', -0.26, 0.36, -1.46);
+  root.updateMatrixWorld(true);
+
+  // Every arm submesh that uses the suit's main color shares ONE cloned
+  // material (cloned so this doesn't also recolor the bots' own copies),
+  // so applyViewModelSkin can recolor the whole view-model in one call,
+  // same contract buildGloveGroup's userData.accentMat offered.
+  let accentMat = null;
+  root.traverse((o) => {
+    if (!o.isMesh || !o.material || o.material.name !== 'Hazmat_Main') return;
+    if (!accentMat) accentMat = o.material.clone();
+    o.material = accentMat;
+  });
+
+  const group = new THREE.Group();
+  group.add(root);
+  group.position.set(0, -1.18, -0.3);
+  group.userData.accentMat = accentMat;
+  return group;
 }
 
 // Swings a character's limb groups (each returned pre-positioned at its
@@ -2814,6 +3030,7 @@ function tickBotsAI(dt, nowSec) {
       }
     }
     animateWalkCycle(bot.group.userData, moving, nowSec, bot.seed);
+    tickHazmatModelAnim(bot.group.userData, moving, dt);
     bot.group.position.y = moving ? Math.abs(Math.sin(nowSec * WALK_CYCLE_SPEED + bot.seed)) * 0.04 : 0;
   }
 }
@@ -2986,7 +3203,7 @@ function startSurvivorRound(mapData) {
     for (let i = 0; i < botCount; i++) {
       const cell = randomSpawnCell(mapData.survivorSpawns, [0, 0]);
       const pos = cellCenter(cell[0], cell[1]);
-      const bot = { group: buildHazmatBotMesh(), seed: Math.random() * 100, alive: true, waypoint: null, lastDecision: -999 };
+      const bot = { group: buildHazmatMesh(), seed: Math.random() * 100, alive: true, waypoint: null, lastDecision: -999 };
       bot.group.position.set(pos.x, 0, pos.z);
       facilityGroup.add(bot.group);
       bots.push(bot);
@@ -3021,7 +3238,7 @@ function startMonsterRound(mapData) {
     for (let i = 0; i < botCount; i++) {
       const cell = randomSpawnCell(mapData.survivorSpawns, [0, 0]);
       const pos = cellCenter(cell[0], cell[1]);
-      const bot = { group: buildHazmatBotMesh(), seed: Math.random() * 100, alive: true, waypoint: null, lastDecision: -999 };
+      const bot = { group: buildHazmatMesh(), seed: Math.random() * 100, alive: true, waypoint: null, lastDecision: -999 };
       bot.group.position.set(pos.x, 0, pos.z);
       facilityGroup.add(bot.group);
       bots.push(bot);
