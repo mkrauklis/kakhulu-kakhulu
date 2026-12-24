@@ -1513,99 +1513,71 @@ function ensureMinesMap() {
   K.saveMap(window.localStorage, mines);
 }
 
-// A real rendered preview of a map -- not a placeholder -- built by
-// standing up a tiny throwaway scene containing just that map's wall
-// layout (plain boxes, no textures/doors/decor: this only has to read as
-// a recognizable floor plan at thumbnail size), shooting it with its own
-// disposable WebGLRenderer from a fixed dollhouse angle, and keeping the
-// resulting pixels as a CanvasTexture. Fully decoupled from the live
-// facility/global grid state (buildFacility()'s BASE_X/GRID_W/etc.) so
-// generating a thumbnail can never disturb the real game scene.
-function generateMapThumbnail(mapData) {
-  const W = mapData.width, H = mapData.height, cell = 2;
-  const thumbScene = new THREE.Scene();
-  thumbScene.background = new THREE.Color(0x0a0b0d);
-  thumbScene.add(new THREE.AmbientLight(0xffffff, 0.75));
-  const sun = new THREE.DirectionalLight(0xffffff, 0.9);
-  sun.position.set(W * cell * 0.5, W * cell, H * cell * 0.2);
-  thumbScene.add(sun);
-
-  const floor = new THREE.Mesh(
-    new THREE.PlaneGeometry(W * cell, H * cell),
-    new THREE.MeshStandardMaterial({ color: 0x24262b, roughness: 1 })
-  );
-  floor.rotation.x = -Math.PI / 2;
-  floor.position.set((W * cell) / 2, 0, (H * cell) / 2);
-  thumbScene.add(floor);
-
-  const wallHeight = cell * 0.9, thickness = cell * 0.12;
-  const wallGeos = [], doorGeos = [];
-  function wallBox(x, z, orientation) {
-    const sizeX = orientation === 'vertical' ? thickness : cell;
-    const sizeZ = orientation === 'vertical' ? cell : thickness;
-    const g = new THREE.BoxGeometry(sizeX, wallHeight, sizeZ);
-    g.translate(x, wallHeight / 2, z);
-    wallGeos.push(g);
+// The map-vote portals used to show a rendered top-down diagram of the
+// maze (a throwaway scene of plain wall boxes, shot from a fixed
+// dollhouse angle). Direct feedback: "I want those to be screenshots
+// from the world being played, not a rendering of the map. Rendering
+// the map gives away the whole map, lol. No bueno." -- a diagram reveals
+// the *entire* layout before anyone's set foot in it, which defeats the
+// point of a maze. Replaced with a real screenshot taken from inside an
+// actual round on that map (see schedulePreviewCapture/captureMapPreview
+// below), cached per map in localStorage under MAP_PREVIEW_PREFIX+mapId
+// and reused/refreshed every time that map gets played again. A map
+// nobody has played yet has no screenshot to show, so its portal falls
+// back to buildUnexploredPreviewTexture()'s plain placeholder instead.
+const MAP_PREVIEW_PREFIX = 'kk_map_preview_';
+let pendingPreviewCapture = null; // { mapId, atMs } -- see animate()
+function schedulePreviewCapture(mapId) {
+  // ~0.5s into the round: buildFacility() + the spawn camera position are
+  // already set synchronously before this is called, so even the very
+  // next rendered frame shows the real spawn view -- the extra delay is
+  // just to let that first frame actually land before grabbing it, not
+  // to wait out playTransition's fade/title-card, which are a DOM
+  // overlay drawn on top of the canvas and don't appear in a screenshot
+  // of the canvas itself.
+  pendingPreviewCapture = { mapId, atMs: Date.now() + 500 };
+}
+function captureMapPreview(mapId) {
+  try {
+    window.localStorage.setItem(MAP_PREVIEW_PREFIX + mapId, renderer.domElement.toDataURL('image/jpeg', 0.72));
+  } catch (err) {
+    console.warn('Could not save a map preview screenshot:', err);
   }
-  function doorBox(x, z, orientation) {
-    const sizeX = orientation === 'vertical' ? thickness : cell * 0.8;
-    const sizeZ = orientation === 'vertical' ? cell * 0.8 : thickness;
-    const g = new THREE.BoxGeometry(sizeX, wallHeight * 0.6, sizeZ);
-    g.translate(x, wallHeight * 0.3, z);
-    doorGeos.push(g);
-  }
-  for (let x = 0; x <= W; x++) {
-    for (let y = 0; y < H; y++) {
-      const state = mapData.vEdges[x][y];
-      const ex = x * cell, ez = y * cell + cell / 2;
-      if (state === 'wall') wallBox(ex, ez, 'vertical');
-      else if (state === 'door') doorBox(ex, ez, 'vertical');
-    }
-  }
-  for (let x = 0; x < W; x++) {
-    for (let y = 0; y <= H; y++) {
-      const state = mapData.hEdges[x][y];
-      const ex = x * cell + cell / 2, ez = y * cell;
-      if (state === 'wall') wallBox(ex, ez, 'horizontal');
-      else if (state === 'door') doorBox(ex, ez, 'horizontal');
-    }
-  }
-  const wallMat = new THREE.MeshStandardMaterial({ color: 0x8d9099, roughness: 0.8 });
-  const doorMat = new THREE.MeshStandardMaterial({ color: 0xd6a81e, roughness: 0.6 });
-  if (wallGeos.length) thumbScene.add(new THREE.Mesh(mergeBufferGeometries(wallGeos), wallMat));
-  if (doorGeos.length) thumbScene.add(new THREE.Mesh(mergeBufferGeometries(doorGeos), doorMat));
-
-  const span = Math.max(W, H) * cell;
-  const center = new THREE.Vector3((W * cell) / 2, 0, (H * cell) / 2);
-  const thumbCam = new THREE.PerspectiveCamera(45, 4 / 3, 0.1, span * 4);
-  thumbCam.position.set(center.x, span * 0.85, center.z + span * 0.85);
-  thumbCam.lookAt(center);
-
-  const glCanvas = document.createElement('canvas');
-  glCanvas.width = 256; glCanvas.height = 192;
-  const thumbRenderer = new THREE.WebGLRenderer({ canvas: glCanvas, antialias: true, preserveDrawingBuffer: true });
-  thumbRenderer.setSize(256, 192, false);
-  thumbRenderer.render(thumbScene, thumbCam);
-
-  const outCanvas = document.createElement('canvas');
-  outCanvas.width = 256; outCanvas.height = 192;
-  outCanvas.getContext('2d').drawImage(glCanvas, 0, 0);
-
-  thumbRenderer.dispose();
-  floor.geometry.dispose();
-  wallGeos.forEach((g) => g.dispose());
-  doorGeos.forEach((g) => g.dispose());
-
-  return new THREE.CanvasTexture(outCanvas);
+}
+let unexploredPreviewTexture = null;
+function buildUnexploredPreviewTexture() {
+  if (unexploredPreviewTexture) return unexploredPreviewTexture;
+  const c = document.createElement('canvas');
+  c.width = 256; c.height = 192;
+  const ctx = c.getContext('2d');
+  ctx.fillStyle = '#121318';
+  ctx.fillRect(0, 0, c.width, c.height);
+  ctx.strokeStyle = '#3a3d46';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(10, 10, c.width - 20, c.height - 20);
+  ctx.fillStyle = '#6b6f7a';
+  ctx.font = 'bold 72px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('?', c.width / 2, c.height / 2 - 10);
+  ctx.font = '20px sans-serif';
+  ctx.fillText('Not yet explored', c.width / 2, c.height - 28);
+  unexploredPreviewTexture = new THREE.CanvasTexture(c);
+  return unexploredPreviewTexture;
+}
+function loadMapPreviewTexture(mapId) {
+  let dataUrl = null;
+  try { dataUrl = window.localStorage.getItem(MAP_PREVIEW_PREFIX + mapId); } catch (err) { /* no storage access */ }
+  return dataUrl ? new THREE.TextureLoader().load(dataUrl) : buildUnexploredPreviewTexture();
 }
 
-// A framed map-vote portal: a real rendered preview of the map (see
-// generateMapThumbnail above) in a dark frame, with a name+vote-count
-// plaque mounted below it -- replacing the old plain flat colored door
-// panel, per direct reference to another game's wall-mounted map-vote
-// frames (preview + name + "Votes: N" plate). Still functionally a vote
-// kiosk, not a walkable door: entering a round is still driven entirely
-// by finalizeLobbyVote(), never by physically walking through this.
+// A framed map-vote portal: a real screenshot of the map (see above) in a
+// dark frame, with a name+vote-count plaque mounted below it -- replacing
+// the old plain flat colored door panel, per direct reference to another
+// game's wall-mounted map-vote frames (preview + name + "Votes: N"
+// plate). Still functionally a vote kiosk, not a walkable door: entering
+// a round is still driven entirely by finalizeLobbyVote(), never by
+// physically walking through this.
 function buildMapEntryDoor(x, z, color, mapId, mapName, mapData) {
   const frameW = 2.4, frameH = 1.8, frameDepth = 0.15, frameBorder = 0.14;
   const plaqueW = frameW, plaqueH = 0.6, plaqueGap = 0.1;
@@ -1629,8 +1601,7 @@ function buildMapEntryDoor(x, z, color, mapId, mapName, mapData) {
   frameGeos.push(rightBar);
   group.add(new THREE.Mesh(mergeBufferGeometries(frameGeos), frameMat));
 
-  const thumbTex = generateMapThumbnail(mapData);
-  const previewMat = new THREE.MeshStandardMaterial({ map: thumbTex, roughness: 0.9 });
+  const previewMat = new THREE.MeshStandardMaterial({ map: loadMapPreviewTexture(mapId), roughness: 0.9 });
   const preview = new THREE.Mesh(
     new THREE.PlaneGeometry(frameW - frameBorder * 2 - 0.02, frameH - frameBorder * 2 - 0.02),
     previewMat
@@ -1687,6 +1658,7 @@ function buildMapEntryDoor(x, z, color, mapId, mapName, mapData) {
     position: new THREE.Vector3(x, centerY, z), radius: 3.2,
     onInteract: () => castMapVote(mapId), isMapDoor: true, mapId, mapName,
     redrawLabel, lastRenderedVoteCount: -1,
+    setPreviewTexture: (tex) => { previewMat.map = tex; previewMat.needsUpdate = true; },
   });
 }
 
@@ -2621,6 +2593,7 @@ function startSurvivorRound(mapData) {
     applyViewModelSkin();
     updateMatchHud();
     maskOverlayEl.hidden = false; // the hazmat suit's gas-mask lens -- Survivor Mode only
+    schedulePreviewCapture(mapData.id);
   }, 'SURVIVOR MODE', 'Survive 5 minutes. Close doors to slow it down.');
 }
 
@@ -2655,10 +2628,17 @@ function startMonsterRound(mapData) {
     applyViewModelSkin();
     updateMatchHud();
     maskOverlayEl.hidden = true; // the monster doesn't wear a gas mask
+    schedulePreviewCapture(mapData.id);
   }, 'MONSTER MODE', 'Catch every survivor before time runs out.');
 }
 
 function returnToLobby() {
+  // The map just played now has a freshly captured screenshot sitting in
+  // localStorage (captured early in the round -- see schedulePreviewCapture),
+  // but its lobby portal was already built with whatever was there before
+  // (or the "not yet explored" placeholder), so refresh it here rather
+  // than waiting for buildLobby() to ever run again, which it doesn't.
+  const justPlayedMapId = currentMapData ? currentMapData.id : null;
   mode = null;
   currentMapData = null;
   currentArea = 'lobby';
@@ -2666,6 +2646,10 @@ function returnToLobby() {
   if (monster) { facilityGroup.remove(monster.group); monster = null; }
   for (const bot of bots) if (bot.alive) facilityGroup.remove(bot.group);
   bots = [];
+  if (justPlayedMapId) {
+    const door = interactables.find((it) => it.isMapDoor && it.mapId === justPlayedMapId);
+    if (door) door.setPreviewTexture(loadMapPreviewTexture(justPlayedMapId));
+  }
   startLobbyWaitPeriod();
   const spawn = lobbySpawnPoint();
   camera.position.copy(spawn);
@@ -2825,6 +2809,11 @@ function animate() {
   }
 
   renderer.render(scene, camera);
+
+  if (pendingPreviewCapture && Date.now() >= pendingPreviewCapture.atMs) {
+    captureMapPreview(pendingPreviewCapture.mapId);
+    pendingPreviewCapture = null;
+  }
 }
 
 /* ================= boot sequence ================= */
