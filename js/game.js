@@ -237,8 +237,19 @@ Promise.all([
   stretchBone('chest', 1.3);
   stretchBone('spine', 1.4);
   for (const side of ['l', 'r']) {
-    stretchBone('upperarm' + side, 1.45);
-    stretchBone('lowerarm' + side, 1.35);
+    // Arm stretch compounds down the chain (upperarm's own scale also
+    // stretches lowerarm's position offset, and that stretches the
+    // hand's), and the whole chain is rotated ~90 deg off the spine so
+    // "along the bone's own Y" reads as world-sideways reach -- the
+    // original 1.45/1.35 here (~2x combined) put the hands almost two
+    // body-heights out to each side in a T-pose, reading as a broken/
+    // glitched model rather than an intentionally long-limbed one
+    // (direct report: "the monster and player models look pretty bad").
+    // Dialled back to a combined ~1.3x, which still reads as noticeably
+    // longer-armed than the model's own rest pose without the T-pose
+    // turning into a horizontal line.
+    stretchBone('upperarm' + side, 1.15);
+    stretchBone('lowerarm' + side, 1.12);
     stretchBone('upperleg' + side, 2.0);
     stretchBone('lowerleg' + side, 1.9);
   }
