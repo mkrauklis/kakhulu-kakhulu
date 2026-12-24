@@ -6,11 +6,27 @@
 <title>Kakhulu Kakhulu</title>
 <meta name="description" content="Kakhulu Kakhulu — survive 5 minutes as a hazmat worker hunted by a monster in a maze facility, or play as the monster yourself.">
 <link rel="stylesheet" href="css/game.css?v=5">
-<!-- Classic script, not type="module" -- ES modules are blocked over
-     file://, which would break double-clicking this file. Pinned to
-     0.149.0: the last version before three.js deprecated this classic
-     global build (window.THREE). -->
-<script src="https://unpkg.com/three@0.149.0/build/three.min.js"></script>
+<!-- js/game.js is now a type="module" script (see its own top-of-file
+     comment for why -- real glTF character models need GLTFLoader,
+     which three.js only ships as an ES module addon) and imports three.js
+     itself as an ES module directly from this same pinned 0.149.0 CDN
+     build, so there is no separate classic <script> tag for three.js
+     here anymore. This means the game can no longer be opened by
+     double-clicking index.html over file:// (ES modules are blocked
+     there) -- it must be served over http(s), same as GitHub Pages
+     already does and the same as local testing already requires a
+     static server. GLTFLoader (and whatever else it pulls in internally)
+     imports three.js via the bare specifier "three" rather than a
+     relative path, so an import map is required even though js/game.js
+     itself imports three.module.js directly by full URL. -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://unpkg.com/three@0.149.0/build/three.module.js",
+    "three/examples/jsm/": "https://unpkg.com/three@0.149.0/examples/jsm/"
+  }
+}
+</script>
 </head>
 <body>
 <div id="game-root">
@@ -91,6 +107,6 @@
 </div>
 
 <script src="js/maplogic.js?v=4" defer></script>
-<script src="js/game.js?v=30" defer></script>
+<script type="module" src="js/game.js?v=32"></script>
 </body>
 </html>

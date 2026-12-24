@@ -1,7 +1,8 @@
-/* Kakhulu Kakhulu -- single-player browser version. Classic (non-module)
- * script, same reason as hollowtread (same author/site convention): ES
- * modules are blocked entirely over file://, which would break
- * double-clicking index.html.
+/* Kakhulu Kakhulu -- single-player browser version. This is now a
+ * type="module" script (see index.html's own comment for why: real
+ * glTF character models need GLTFLoader, which three.js only ships as
+ * an ES module addon) -- js/maplogic.js stays a classic script (loaded
+ * first, see index.html) and is read off window.KKMapLogic as before.
  *
  * Originally scoped as a Roblox multiplayer game (a real human monster,
  * real survivor players), then redirected to a single-player browser
@@ -17,6 +18,9 @@
  * editor; js/maplogic.js documents the edge-grid map schema this file
  * consumes.
  */
+
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 
 function boot() {
 
@@ -2055,8 +2059,7 @@ animate();
 
 } // end boot()
 
-function waitForThreeThenBoot() {
-  if (typeof THREE !== 'undefined') boot();
-  else setTimeout(waitForThreeThenBoot, 10);
-}
-waitForThreeThenBoot();
+// THREE is a static import above, so (unlike the old classic-script
+// version) it's always already resolved by the time this module's own
+// top-level code runs -- no need to poll for a global to show up.
+boot();
