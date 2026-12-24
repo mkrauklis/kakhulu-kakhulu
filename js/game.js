@@ -1958,23 +1958,37 @@ function buildFacility(mapData) {
 
   const spanX = CELL_SIZE * GRID_W, spanZ = CELL_SIZE * GRID_H;
   // Lower roughness + a touch of metalness than the lobby floor -- a damp,
-  // faintly reflective sheen under the facility's point lights.
-  const floorMat = makePbrMaterial('worn_tile_floor', (spanX + 4) / 4, (spanZ + 4) / 4, { roughness: 0.5, metalness: 0.1 });
+  // faintly reflective sheen under the facility's point lights. Mines
+  // gets its own real (CC0, Poly Haven) dirt/rock texture set instead --
+  // the tile/concrete look read as a sterile modern facility, not a dug
+  // mine shaft, no matter how the geometry around it changed.
+  const floorMat = isMines
+    ? makePbrMaterial('dirt', (spanX + 4) / 3, (spanZ + 4) / 3, { roughness: 1 })
+    : makePbrMaterial('worn_tile_floor', (spanX + 4) / 4, (spanZ + 4) / 4, { roughness: 0.5, metalness: 0.1 });
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(spanX + 4, spanZ + 4), floorMat);
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(FACILITY_CENTER.x, 0, FACILITY_CENTER.z);
   floor.receiveShadow = true;
   facilityGroup.add(floor);
 
-  const ceilingTex = makeMottledTexture('#28282c', { speckles: 1800, streaks: 20 });
-  ceilingTex.repeat.set(spanX / 5, spanZ / 5);
-  const ceilingMat = new THREE.MeshStandardMaterial({ map: ceilingTex, roughness: 1 });
+  const ceilingMat = isMines
+    ? makePbrMaterial('rock_face', spanX / 4, spanZ / 4, { roughness: 1 })
+    : (() => {
+        const ceilingTex = makeMottledTexture('#28282c', { speckles: 1800, streaks: 20 });
+        ceilingTex.repeat.set(spanX / 5, spanZ / 5);
+        return new THREE.MeshStandardMaterial({ map: ceilingTex, roughness: 1 });
+      })();
   const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(spanX + 4, spanZ + 4), ceilingMat);
   ceiling.rotation.x = Math.PI / 2;
   ceiling.position.set(FACILITY_CENTER.x, WALL_HEIGHT, FACILITY_CENTER.z);
   facilityGroup.add(ceiling);
 
-  const wallMat = makePbrMaterial('concrete_block_wall', CELL_SIZE / 2.2, WALL_HEIGHT / 2.2, { roughness: 0.95 });
+  // Mines walls use the same real dirt texture as its corner-fill rock
+  // (see the isMines block below) rather than Starter Facility's
+  // concrete blocks -- a dug dirt tunnel, not a poured-concrete corridor.
+  const wallMat = isMines
+    ? makePbrMaterial('excavated_soil_wall', CELL_SIZE / 2.2, WALL_HEIGHT / 2.2, { roughness: 1 })
+    : makePbrMaterial('concrete_block_wall', CELL_SIZE / 2.2, WALL_HEIGHT / 2.2, { roughness: 0.95 });
   const baseboardMat = new THREE.MeshStandardMaterial({ color: 0x1c1b19, roughness: 0.4, metalness: 0.2 });
   // Wall segments and baseboards are collected here and merged into just
   // two meshes total (see the mergeBufferGeometries() calls below, right
@@ -2093,11 +2107,51 @@ function buildFacility(mapData) {
     const TUNNEL_WIDTH = 2.8;
     const cornerSize = (CELL_SIZE - TUNNEL_WIDTH) / 2;
     const cornerOffset = TUNNEL_WIDTH / 2 + cornerSize / 2;
-    const rockMat = new THREE.MeshStandardMaterial({
-      map: makeMottledTexture('#443a30', { speckles: 1800, streaks: 10 }),
-      roughness: 1,
-    });
+    // Same real dirt texture as the tunnel walls (not a separate
+    // procedural canvas swatch) -- these corner fillers ARE wall, just a
+    // different box shape, and a mismatched material here would read as
+    // an obvious patch rather than the same dug tunnel continuing.
+    const rockMat = makePbrMaterial('excavated_soil_wall', cornerSize / 1.4, WALL_HEIGHT / 2.2, { roughness: 1 });
     const rockGeos = [];
+    // Periodic timber support frames (two posts + an overhead crossbeam,
+    // real wood_planks PBR texture) -- the single detail that most reads
+    // as "an actual mine" rather than a reskinned corridor, so it's worth
+    // the extra geometry even though it's purely decorative (no collider:
+    // posts sit inset from the tunnel's own walkable width, and missing
+    // them by a few cm doesn't matter for a visual-only prop). Oriented
+    // per-cell to actually cross the corridor it sits in (posts on the
+    // two side walls, crossbeam spanning between them) rather than a
+    // fixed world-axis orientation, which would plant posts in the
+    // middle of the walkway on half the maze's corridor runs. Skipped at
+    // junctions/dead-ends (ambiguous which way to orient) and thinned to
+    // roughly 1-in-3 straight cells so frames read as periodic framing,
+    // not a fence post every single step.
+    const beamGeos = [];
+    const POST_SIZE = 0.16, POST_INSET = 0.3, BEAM_SIZE = 0.22;
+    const postOffset = TUNNEL_WIDTH / 2 - POST_INSET;
+    const postHeight = WALL_HEIGHT - 0.06;
+    function addBeamFrame(cx, cz, alongX) {
+      const halfSpan = postOffset + POST_SIZE / 2;
+      if (alongX) {
+        for (const sx of [-1, 1]) {
+          const g = new THREE.BoxGeometry(POST_SIZE, postHeight, POST_SIZE);
+          g.translate(cx + sx * postOffset, postHeight / 2, cz);
+          beamGeos.push(g);
+        }
+        const beam = new THREE.BoxGeometry(halfSpan * 2, BEAM_SIZE, BEAM_SIZE);
+        beam.translate(cx, WALL_HEIGHT - BEAM_SIZE / 2, cz);
+        beamGeos.push(beam);
+      } else {
+        for (const sz of [-1, 1]) {
+          const g = new THREE.BoxGeometry(POST_SIZE, postHeight, POST_SIZE);
+          g.translate(cx, postHeight / 2, cz + sz * postOffset);
+          beamGeos.push(g);
+        }
+        const beam = new THREE.BoxGeometry(BEAM_SIZE, BEAM_SIZE, halfSpan * 2);
+        beam.translate(cx, WALL_HEIGHT - BEAM_SIZE / 2, cz);
+        beamGeos.push(beam);
+      }
+    }
     for (let x = 0; x < GRID_W; x++) {
       for (let y = 0; y < GRID_H; y++) {
         if (x < MINES_ROOM_SIZE && y < MINES_ROOM_SIZE) continue; // the open room stays full width
@@ -2123,9 +2177,23 @@ function buildFacility(mapData) {
             minZ: gz - cornerSize / 2, maxZ: gz + cornerSize / 2,
           });
         }
+        if ((x + y) % 3 === 0) {
+          const connLeft = mapData.vEdges[x][y] !== 'wall';
+          const connRight = mapData.vEdges[x + 1][y] !== 'wall';
+          const connTop = mapData.hEdges[x][y] !== 'wall';
+          const connBottom = mapData.hEdges[x][y + 1] !== 'wall';
+          const horizontalThrough = connLeft && connRight && !(connTop || connBottom);
+          const verticalThrough = connTop && connBottom && !(connLeft || connRight);
+          if (horizontalThrough) addBeamFrame(cx, cz, true);
+          else if (verticalThrough) addBeamFrame(cx, cz, false);
+        }
       }
     }
     if (rockGeos.length > 0) facilityGroup.add(new THREE.Mesh(mergeBufferGeometries(rockGeos), rockMat));
+    if (beamGeos.length > 0) {
+      const beamMat = makePbrMaterial('wood_planks', 1, 1, { roughness: 0.9 });
+      facilityGroup.add(new THREE.Mesh(mergeBufferGeometries(beamGeos), beamMat));
+    }
   }
 
   // Flickering corridor lights (with a visible fixture, not a bare point
