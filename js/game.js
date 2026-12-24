@@ -166,8 +166,29 @@ Promise.all([
     o.castShadow = true; o.receiveShadow = true;
     if (o.material.name === 'skeleton') skeletonMat = o.material;
     else if (o.material.name === 'Glow') glowMat = o.material;
+    // Jaw (a visible mouth) and Cloak (its texture samples a rust-orange
+    // swatch off the pack's shared palette atlas, fighting the pale-skin
+    // tint below) don't match the "pale, no mouth" look wanted here.
+    if (o.name === 'Skeleton_Minion_Jaw' || o.name === 'Skeleton_Minion_Cloak') o.visible = false;
   });
   glowMat.emissiveIntensity = 1.5;
+  // Stretch key limb/torso bones along their own local Y (each bone's
+  // length axis in this rig) for a long, lanky silhouette -- found by
+  // trial in the browser console; arms in particular read as comically
+  // long past ~1.2x since a T-pose/walk-cycle holds them out sideways,
+  // where stretch reads far more dramatically than on a vertical bone.
+  function stretchBone(name, factor) {
+    const bone = root.getObjectByName(name);
+    if (bone) bone.scale.y = factor;
+  }
+  stretchBone('chest', 1.2);
+  stretchBone('spine', 1.15);
+  for (const side of ['l', 'r']) {
+    stretchBone('upperarm' + side, 1.15);
+    stretchBone('lowerarm' + side, 1.15);
+    stretchBone('upperleg' + side, 1.2);
+    stretchBone('lowerleg' + side, 1.2);
+  }
   const walkClip = animGltf.animations.find((a) => a.name === 'Walking_B');
   const eyeLight = new THREE.PointLight(0xffffff, 1.2, 5);
   eyeLight.position.set(0, 1.64, 0.26); // local offset to the model's own eye sockets, measured once
@@ -378,10 +399,19 @@ function setShopTab(which) {
 tabShopBtn.addEventListener('click', () => setShopTab('shop'));
 tabWardrobeBtn.addEventListener('click', () => setShopTab('wardrobe'));
 
-function openShopModal() {
+const shopTitleEl = document.getElementById('shop-title');
+// One shared modal, filtered down to just the Hazmat or just the Monster
+// half (both the Shop tab's roll section and the Wardrobe tab's grid) --
+// each of the lobby's two floating-crate kiosks opens its own category
+// rather than the old single kiosk showing both skin pools at once.
+function openShopModal(category) {
   controlsLocked = true;
   document.exitPointerLock();
   shopModal.hidden = false;
+  document.querySelectorAll('[data-shop-category]').forEach((el) => {
+    el.hidden = el.dataset.shopCategory !== category;
+  });
+  shopTitleEl.textContent = category === 'monster' ? 'Monster Skins Shop' : 'Hazmat Skins Shop';
   setShopTab('shop');
   refreshShopUI();
 }
@@ -515,14 +545,11 @@ function refreshMapConsoleList() {
     row.appendChild(meta);
     const playBtn = document.createElement('button');
     playBtn.className = 'map-play-btn';
-    const cooldownLeft = lobbyCooldownUntil - Date.now();
-    if (cooldownLeft > 0) {
-      playBtn.textContent = 'Wait ' + Math.ceil(cooldownLeft / 1000) + 's';
-      playBtn.disabled = true;
-    } else {
-      playBtn.textContent = 'Play';
-      playBtn.addEventListener('click', () => { closeMapConsole(); enterMap(m); });
-    }
+    const count = tallyFor(m.id);
+    const votedThis = playerVoteId === m.id;
+    playBtn.textContent = (votedThis ? 'Voted' : 'Vote') + ' (' + count + ')';
+    playBtn.disabled = votedThis;
+    playBtn.addEventListener('click', () => castMapVote(m.id));
     row.appendChild(playBtn);
     const deleteBtn = document.createElement('button');
     deleteBtn.className = 'map-delete-btn';
@@ -779,6 +806,7 @@ function buildMonsterMeshFromModel(skinDef) {
   mixer.clipAction(walkClip).play();
   monsterModel.mixer = mixer;
 
+  group.userData.isModel = true;
   return group;
 }
 function buildMonsterMeshProcedural(skinDef) {
@@ -790,14 +818,19 @@ function buildMonsterMeshProcedural(skinDef) {
   torso.position.y = 0.95;
   group.add(torso);
 
+  const limbArms = [], limbLegs = [];
   for (const side of [-1, 1]) {
     const arm = buildMonsterArm(side, skinDef.color);
     arm.position.set(side * 0.34, 1.42, 0);
     group.add(arm);
+    limbArms.push(arm);
     const leg = buildMonsterLeg(side, skinDef.color);
     leg.position.set(side * 0.16, 0.42, 0);
     group.add(leg);
+    limbLegs.push(leg);
   }
+  group.userData.arms = limbArms;
+  group.userData.legs = limbLegs;
 
   const head = new THREE.Mesh(new THREE.BoxGeometry(0.38 * headScale, 0.42 * headScale, 0.38 * headScale), bodyMat);
   head.position.y = 1.5 + 0.21 * headScale;
@@ -895,10 +928,12 @@ function buildHazmatBotMesh(accentColor) {
   const lensMat = new THREE.MeshStandardMaterial({ color: 0x0c1410, roughness: 0.25, metalness: 0.2, emissive: accent, emissiveIntensity: 0.12 });
   const accentMat = new THREE.MeshStandardMaterial({ color: accent, roughness: 0.55 });
 
+  const legs = [];
   for (const side of [-1, 1]) {
     const leg = buildMonsterLeg(side, 0x1b1b18);
     leg.position.set(side * 0.16, 0.42, 0);
     group.add(leg);
+    legs.push(leg);
   }
 
   // Plate-carrier torso: the base suit box, a slightly narrower/forward
@@ -923,10 +958,12 @@ function buildHazmatBotMesh(accentColor) {
     group.add(pouch);
   }
 
+  const arms = [];
   for (const side of [-1, 1]) {
     const arm = buildHazmatArm(side, suitMat, gloveMat);
     arm.position.set(side * 0.33, 1.4, 0);
     group.add(arm);
+    arms.push(arm);
   }
 
   // Gas-mask head: a domed hood (not a bare sphere), two goggle lenses,
@@ -958,7 +995,25 @@ function buildHazmatBotMesh(accentColor) {
   hoodRim.position.y = 1.47;
   group.add(hoodRim);
 
+  group.userData.legs = legs;
+  group.userData.arms = arms;
   return enableShadows(group);
+}
+
+// Swings a character's limb groups (each returned pre-positioned at its
+// own shoulder/hip pivot, see buildHazmatArm/buildMonsterLeg) through a
+// walking gait: legs alternate opposite the same-side arm, same-side
+// limbs opposite each other, like an actual stride -- rather than the
+// gliding, rigid-limbed slide bots/the procedural monster used to move
+// with. Only swings while actually moving so an idle character doesn't
+// stand there pumping its limbs in place.
+const WALK_CYCLE_SPEED = 9, WALK_SWING_LEG = 0.55, WALK_SWING_ARM = 0.4;
+function animateWalkCycle(userData, moving, nowSec, seed) {
+  const swing = moving ? Math.sin(nowSec * WALK_CYCLE_SPEED + seed) * WALK_SWING_LEG : 0;
+  const armSwing = moving ? -Math.sin(nowSec * WALK_CYCLE_SPEED + seed) * WALK_SWING_ARM : 0;
+  const legs = userData.legs, arms = userData.arms;
+  if (legs) { legs[0].rotation.x = swing; legs[1].rotation.x = -swing; }
+  if (arms) { arms[0].rotation.x = armSwing; arms[1].rotation.x = -armSwing; }
 }
 
 /* ================= composed door model (facility + lobby doors) ================= */
@@ -1018,6 +1073,57 @@ function buildComposedDoor(orientation, spanLength, height, panelMaterial, withW
 
   if (orientation === 'horizontal') group.rotation.y = Math.PI / 2;
 
+  return enableShadows(group);
+}
+
+// A mine-cart-style portcullis gate used for the Mines map's doors
+// instead of buildComposedDoor's solid hazard-stripe panel -- same local
+// convention (built along Z for 'vertical', rotated for 'horizontal') and
+// the same scratched-metal sharedDoorFrameMat, just bars instead of a
+// solid panel so it reads as a mine gate rather than a facility door.
+function buildGateDoor(orientation, spanLength, height) {
+  const group = new THREE.Group();
+  const railThick = 0.12;
+  for (const ry of [height / 2 - railThick / 2, -(height / 2 - railThick / 2)]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(WALL_THICKNESS, railThick, spanLength), sharedDoorFrameMat);
+    rail.position.y = ry;
+    group.add(rail);
+  }
+  const barCount = Math.max(5, Math.round(spanLength / 0.35));
+  const usableSpan = spanLength - 0.3;
+  for (let i = 0; i < barCount; i++) {
+    const t = barCount === 1 ? 0 : (i / (barCount - 1) - 0.5) * usableSpan;
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, height - railThick * 2, 6), sharedDoorFrameMat);
+    bar.position.set(0, 0, t);
+    group.add(bar);
+  }
+  if (orientation === 'horizontal') group.rotation.y = Math.PI / 2;
+  return enableShadows(group);
+}
+
+// A simple rusty-metal minecart (reusing the real rusty_metal_02 PBR
+// barrel material) on 4 wheels over a short pair of rail stubs -- the
+// Mines map's prop, scattered in buildFacility() the same way plain
+// crates are scattered for every other map.
+function buildMinecart() {
+  const group = new THREE.Group();
+  const metalMat = new THREE.MeshStandardMaterial({ color: 0x25221c, roughness: 0.6, metalness: 0.6 });
+  const bin = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.6, 0.7), sharedBarrelMat);
+  bin.position.y = 0.55;
+  group.add(bin);
+  for (const sx of [-0.45, 0.45]) {
+    for (const sz of [-0.3, 0.3]) {
+      const wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.08, 10), metalMat);
+      wheel.rotation.z = Math.PI / 2;
+      wheel.position.set(sx, 0.22, sz);
+      group.add(wheel);
+    }
+  }
+  for (const rz of [-0.25, 0.25]) {
+    const rail = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.04, 0.06), metalMat);
+    rail.position.set(0, 0.04, rz);
+    group.add(rail);
+  }
   return enableShadows(group);
 }
 
@@ -1086,6 +1192,7 @@ const keys = { w: false, a: false, s: false, d: false, shift: false };
 let controlsLocked = false;
 let currentArea = 'lobby'; // 'lobby' | 'facility'
 let lobbyColliders = [];
+let lobbyFloatingCrates = []; // the Hazmat/Monster shop kiosks -- bobbed + spun in tick()
 let facilityColliders = [];
 
 function isBlocked(x, z) {
@@ -1204,6 +1311,7 @@ let gameStarted = false;
 function startGame() {
   gameStarted = true;
   blocker.style.display = 'none';
+  startLobbyWaitPeriod(); // the 30s map-vote/auto-start timer begins only once the player actually drops in
   const p = renderer.domElement.requestPointerLock();
   if (p && p.catch) p.catch(() => {});
 }
@@ -1251,13 +1359,25 @@ function lobbySpawnPoint() { return new THREE.Vector3(0, EYE_H, 2); }
 
 function ensureStarterMap() {
   if (K.listMaps(window.localStorage).length === 0) {
-    const starter = K.createEmptyMap(5, 5, 'Starter Facility');
+    const starter = K.createEmptyMap(20, 20, 'Starter Facility');
     K.randomizeMaze(starter, Math.random);
     K.saveMap(window.localStorage, starter);
   }
 }
+// A second, distinct map -- buildFacility() special-cases mapData.name
+// === 'Mines' for the dark/flickering/minecart/gate-door look (see its
+// own comments). Seeded once, alongside the starter map, rather than
+// folded into ensureStarterMap() so it still gets added for anyone who
+// already has a save with only "Starter Facility" in it.
+function ensureMinesMap() {
+  if (!K.listMaps(window.localStorage).some((m) => m.name === 'Mines')) {
+    const mines = K.createEmptyMap(20, 20, 'Mines');
+    K.randomizeMaze(mines, Math.random);
+    K.saveMap(window.localStorage, mines);
+  }
+}
 
-function buildMapEntryDoor(x, z, color, hint, onInteract) {
+function buildMapEntryDoor(x, z, color, mapId, mapName) {
   const spanLength = 2.6, height = 3.2;
   const panelMat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.65, roughness: 0.4, metalness: 0.2 });
   // 'vertical' orientation (thin in X, wide in Z) -- these doors stand
@@ -1269,7 +1389,8 @@ function buildMapEntryDoor(x, z, color, hint, onInteract) {
   const light = new THREE.PointLight(color, 1.2, 7);
   light.position.set(x, height / 2, z + 1.2);
   lobbyGroup.add(light);
-  interactables.push({ position: new THREE.Vector3(x, height / 2, z), radius: 3.2, hint, onInteract, isMapDoor: true });
+  // hint is computed live (vote tally changes), see animate()'s isMapDoor case
+  interactables.push({ position: new THREE.Vector3(x, height / 2, z), radius: 3.2, onInteract: () => castMapVote(mapId), isMapDoor: true, mapId, mapName });
 }
 
 function buildLobby() {
@@ -1278,6 +1399,7 @@ function buildLobby() {
   scene.add(lobbyGroup);
   lobbyColliders = [];
   interactables = [];
+  lobbyFloatingCrates = [];
 
   const floorMat = makePbrMaterial('worn_tile_floor', LOBBY_SIZE.x / 4, LOBBY_SIZE.z / 4, { roughness: 0.85 });
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(LOBBY_SIZE.x, LOBBY_SIZE.z), floorMat);
@@ -1330,13 +1452,25 @@ function buildLobby() {
     lobbyGroup.add(light);
   }
 
-  // Shop kiosk.
-  const kiosk = new THREE.Mesh(new THREE.BoxGeometry(2, 2.2, 2), new THREE.MeshStandardMaterial({ color: 0x326e5a, roughness: 0.5, metalness: 0.4 }));
-  kiosk.position.set(-LOBBY_SIZE.x / 2 + 3, 1.1, -6);
-  kiosk.castShadow = true; kiosk.receiveShadow = true;
-  lobbyGroup.add(kiosk);
-  interactables.push({ position: kiosk.position.clone(), radius: 3.2, hint: 'Press E to open the Shop', onInteract: openShopModal });
-  lobbyColliders.push({ minX: kiosk.position.x - 1, maxX: kiosk.position.x + 1, minZ: kiosk.position.z - 1, maxZ: kiosk.position.z + 1 });
+  // The two Skin Shop kiosks (one per MONSTER_SKINS/HAZMAT_SKINS pool)
+  // are floating wood crates -- reusing the real wood_planks PBR material
+  // from the facility's physical crates -- that bob and slowly spin in
+  // place (see the lobbyFloatingCrates loop in tick()) rather than a
+  // static box, so the two read as a slightly supernatural "shop" rather
+  // than more lobby furniture identical to the Map Console kiosk.
+  function buildFloatingShopCrate(x, z, category, label) {
+    const crate = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.3, 1.3), sharedCrateMat);
+    crate.position.set(x, 1.5, z);
+    crate.castShadow = true; crate.receiveShadow = true;
+    crate.userData.floatSeed = Math.random() * 10;
+    crate.userData.floatBaseY = crate.position.y;
+    lobbyGroup.add(crate);
+    lobbyFloatingCrates.push(crate);
+    interactables.push({ position: new THREE.Vector3(x, 1.1, z), radius: 3.2, hint: 'Press E to open the ' + label, onInteract: () => openShopModal(category) });
+    lobbyColliders.push({ minX: x - 0.8, maxX: x + 0.8, minZ: z - 0.8, maxZ: z + 0.8 });
+  }
+  buildFloatingShopCrate(-LOBBY_SIZE.x / 2 + 3, -6, 'hazmat', 'Hazmat Skin Shop');
+  buildFloatingShopCrate(-LOBBY_SIZE.x / 2 + 3, 6, 'monster', 'Monster Skin Shop');
 
   // Map Console kiosk.
   const mapKiosk = new THREE.Mesh(new THREE.BoxGeometry(2, 2.2, 2), new THREE.MeshStandardMaterial({ color: 0x3c6ec8, roughness: 0.5, metalness: 0.4 }));
@@ -1355,7 +1489,7 @@ function buildLobby() {
     maps.forEach((m, i) => {
       const z = startZ + i * spacing;
       const color = MAP_DOOR_COLORS[i % MAP_DOOR_COLORS.length];
-      buildMapEntryDoor(LOBBY_SIZE.x / 2 - 3, z, color, 'Press E to play "' + m.name + '"', () => enterMap(m));
+      buildMapEntryDoor(LOBBY_SIZE.x / 2 - 3, z, color, m.id, m.name);
     });
   }
 
@@ -1365,7 +1499,7 @@ function buildLobby() {
 
 /* ================= facility (built from a saved map's data) ================= */
 
-const CELL_SIZE = 7;
+const CELL_SIZE = 6.3; // 10% smaller than the original 7, now that maps default to a (much bigger) 20x20 grid
 const WALL_THICKNESS = 0.4;
 const DOOR_CLOSED_DURATION = 5;
 const DOOR_COOLDOWN_DURATION = 10;
@@ -1403,7 +1537,12 @@ function buildFacility(mapData) {
   doors = [];
   cellNeighbors = new Map();
   facilityLights = [];
-  scene.fog = new THREE.Fog(0x08090c, 10, 65);
+  // Mines: a second map (see ensureMinesMap) that reuses the same facility
+  // builder but swaps in a darker/closer fog, far dimmer and more erratic
+  // flickering lights, mine-cart props, and gate doors (see each below)
+  // instead of Starter Facility's hazard-stripe panel doors.
+  const isMines = mapData.name === 'Mines';
+  scene.fog = isMines ? new THREE.Fog(0x030303, 5, 32) : new THREE.Fog(0x08090c, 10, 65);
 
   GRID_W = mapData.width;
   GRID_H = mapData.height;
@@ -1447,11 +1586,16 @@ function buildFacility(mapData) {
     const spanLength = CELL_SIZE - 0.6;
     const sizeX = orientation === 'vertical' ? WALL_THICKNESS : spanLength;
     const sizeZ = orientation === 'vertical' ? spanLength : WALL_THICKNESS;
-    const tex = doorTex.clone();
-    tex.needsUpdate = true;
-    tex.repeat.set(spanLength / 2.4, (WALL_HEIGHT - 0.3) / 2.4);
-    const panelMaterial = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55, metalness: 0.4 });
-    const doorGroup = buildComposedDoor(orientation, spanLength, WALL_HEIGHT, panelMaterial, true);
+    let doorGroup;
+    if (isMines) {
+      doorGroup = buildGateDoor(orientation, spanLength, WALL_HEIGHT);
+    } else {
+      const tex = doorTex.clone();
+      tex.needsUpdate = true;
+      tex.repeat.set(spanLength / 2.4, (WALL_HEIGHT - 0.3) / 2.4);
+      const panelMaterial = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.55, metalness: 0.4 });
+      doorGroup = buildComposedDoor(orientation, spanLength, WALL_HEIGHT, panelMaterial, true);
+    }
     doorGroup.position.set(cx, WALL_HEIGHT * 1.5, cz); // starts open: tucked up out of the doorway
     facilityGroup.add(doorGroup);
     const door = {
@@ -1513,20 +1657,24 @@ function buildFacility(mapData) {
   // (1024)" at ~250 simultaneous point lights). Unlit fixtures still read
   // as lit thanks to their own emissive material, just don't cast light.
   const MAX_AMBIENT_FIXTURE_LIGHTS = 40;
-  const expectedFixtures = GRID_W * GRID_H * 0.6;
+  const expectedFixtures = GRID_W * GRID_H * (isMines ? 0.45 : 0.6);
   const fixtureLightChance = Math.min(1, MAX_AMBIENT_FIXTURE_LIGHTS / Math.max(1, expectedFixtures));
+  // Mines' fixtures are dimmer (lower base) and flicker far more erratically
+  // (tickDoors' sibling loop below reads .erratic to pick the harsher
+  // formula) than every other map's gentle, steady pulse.
+  const fixtureBase = isMines ? 0.55 : 1.1;
   for (let x = 0; x < GRID_W; x++) {
     for (let y = 0; y < GRID_H; y++) {
       const { x: cx, z: cz } = cellCenter(x, y);
-      if (Math.random() < 0.6) {
+      if (Math.random() < (isMines ? 0.45 : 0.6)) {
         const fixture = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.12, 0.3), fixtureMat);
         fixture.position.set(cx, WALL_HEIGHT - 0.08, cz);
         facilityGroup.add(fixture);
         if (Math.random() < fixtureLightChance) {
-          const light = new THREE.PointLight(0xfff0c8, 1.1, 14);
+          const light = new THREE.PointLight(0xfff0c8, fixtureBase, 14);
           light.position.set(cx, WALL_HEIGHT - 0.5, cz);
           facilityGroup.add(light);
-          facilityLights.push({ light, base: 1.1, seed: Math.random() * 100 });
+          facilityLights.push({ light, base: fixtureBase, seed: Math.random() * 100, erratic: isMines });
         }
       }
       if (Math.random() < 0.55) {
@@ -1537,7 +1685,17 @@ function buildFacility(mapData) {
         else pipe.rotation.x = Math.PI / 2;
         facilityGroup.add(pipe);
       }
-      if (Math.random() < 0.3) {
+      if (isMines) {
+        if (Math.random() < 0.35) {
+          const ox = cx + (Math.random() - 0.5) * (CELL_SIZE - 3);
+          const oz = cz + (Math.random() - 0.5) * (CELL_SIZE - 3);
+          const cart = buildMinecart();
+          cart.position.set(ox, 0, oz);
+          cart.rotation.y = Math.random() * Math.PI * 2;
+          facilityGroup.add(cart);
+          facilityColliders.push({ minX: ox - 0.7, maxX: ox + 0.7, minZ: oz - 0.55, maxZ: oz + 0.55 });
+        }
+      } else if (Math.random() < 0.3) {
         const size = 0.6 + Math.random() * 0.8;
         const ox = cx + (Math.random() - 0.5) * (CELL_SIZE - 3);
         const oz = cz + (Math.random() - 0.5) * (CELL_SIZE - 3);
@@ -1692,7 +1850,18 @@ let monster = null;
 let bots = [];
 let survivorsLeft = 0;
 let currentMapData = null;
-let lobbyCooldownUntil = 0; // Date.now() timestamp; map doors/Play buttons are locked until this passes
+// The player no longer chooses when a round starts -- every lobby visit
+// opens a fixed LOBBY_COOLDOWN_MS (30s) map vote instead. Map doors and
+// the Map Console's per-map rows cast a vote (yours, changeable any
+// time before the timer ends) rather than entering immediately; a fixed
+// number of "other lobby" bot votes are rolled once up front so a vote
+// actually has something to tally against in this single-player game.
+// Highest tally (ties broken randomly) auto-starts via enterMap() when
+// lobbyCooldownUntil passes -- see startLobbyWaitPeriod/finalizeLobbyVote.
+let lobbyCooldownUntil = 0; // Date.now() timestamp the current wait period/vote ends at
+let playerVoteId = null;
+let voteBotPicks = [];
+let voteFinalized = false;
 
 // What survivor bots flee FROM: the AI monster's cell in Survivor Mode
 // (the player isn't the threat there), the player's own cell in Monster
@@ -1721,6 +1890,7 @@ function tickMonsterAI(dt, nowSec) {
     monster.waypoints = (bestPath || []).map(([x, y]) => cellCenter(x, y));
   }
 
+  let moving = false;
   if (monster.waypoints.length > 0) {
     const target = monster.waypoints[0];
     const dx = target.x - monster.group.position.x, dz = target.z - monster.group.position.z;
@@ -1732,9 +1902,18 @@ function tickMonsterAI(dt, nowSec) {
       monster.group.position.x += nx * MONSTER_SPEED * dt;
       monster.group.position.z += nz * MONSTER_SPEED * dt;
       monster.group.rotation.y = Math.atan2(nx, nz);
+      moving = true;
     }
   }
-  monster.group.position.y = Math.sin(nowSec * 6) * 0.05;
+  monster.moving = moving;
+  if (monster.isModel) {
+    // The glTF model's own walk-clip animation already drives a natural
+    // bob/stride -- no extra sine bounce needed (and the fallback's
+    // stops the AnimationMixer from updating while idle, in animate()).
+  } else {
+    animateWalkCycle(monster.group.userData, moving, nowSec, 0);
+    monster.group.position.y = moving ? Math.abs(Math.sin(nowSec * WALK_CYCLE_SPEED)) * 0.04 : 0;
+  }
 }
 
 function tickBotsAI(dt, nowSec) {
@@ -1756,6 +1935,7 @@ function tickBotsAI(dt, nowSec) {
         bot.waypoint = { target: cellCenter(best.x, best.y), doorCrossed: best.door };
       }
     }
+    let moving = false;
     if (bot.waypoint) {
       const target = bot.waypoint.target;
       const dx = target.x - bot.group.position.x, dz = target.z - bot.group.position.z;
@@ -1773,9 +1953,11 @@ function tickBotsAI(dt, nowSec) {
         bot.group.position.x += nx * WALK_SPEED * dt;
         bot.group.position.z += nz * WALK_SPEED * dt;
         bot.group.rotation.y = Math.atan2(nx, nz);
+        moving = true;
       }
     }
-    bot.group.position.y = Math.sin(nowSec * 6 + bot.seed) * 0.05;
+    animateWalkCycle(bot.group.userData, moving, nowSec, bot.seed);
+    bot.group.position.y = moving ? Math.abs(Math.sin(nowSec * WALK_CYCLE_SPEED + bot.seed)) * 0.04 : 0;
   }
 }
 function eliminateBot(bot) {
@@ -1800,7 +1982,7 @@ function updateMatchHud() {
     const cooldownLeft = lobbyCooldownUntil - Date.now();
     if (currentArea === 'lobby' && cooldownLeft > 0) {
       matchTimerEl.textContent = formatTime(cooldownLeft / 1000);
-      matchStatusEl.textContent = 'NEXT ROUND AVAILABLE IN';
+      matchStatusEl.textContent = 'NEXT ROUND STARTS IN -- VOTE FOR A MAP';
       survivorsLeftEl.textContent = '';
     } else {
       matchTimerEl.textContent = ''; matchStatusEl.textContent = ''; survivorsLeftEl.textContent = '';
@@ -1862,10 +2044,49 @@ function playTransition(setupFn, title, subtitle) {
   tick();
 }
 
+/* ================= lobby map vote ================= */
+
+// Rolls a fixed set of "other lobby" votes once, at the start of a wait
+// period -- these don't change for the rest of the vote, only the
+// player's own pick (playerVoteId) can.
+function startLobbyWaitPeriod() {
+  lobbyCooldownUntil = Date.now() + LOBBY_COOLDOWN_MS;
+  voteFinalized = false;
+  playerVoteId = null;
+  const maps = K.listMaps(window.localStorage);
+  voteBotPicks = [];
+  if (maps.length > 1) {
+    const voterCount = Math.max(0, K.survivorBotCount(save.lobbySize, true));
+    for (let i = 0; i < voterCount; i++) {
+      voteBotPicks.push(maps[Math.floor(Math.random() * maps.length)].id);
+    }
+  }
+}
+function tallyFor(mapId) {
+  return voteBotPicks.filter((id) => id === mapId).length + (playerVoteId === mapId ? 1 : 0);
+}
+function castMapVote(mapId) {
+  if (voteFinalized) return;
+  playerVoteId = mapId;
+  if (!mapConsoleModal.hidden) refreshMapConsoleList();
+}
+function finalizeLobbyVote() {
+  voteFinalized = true;
+  const maps = K.listMaps(window.localStorage);
+  if (maps.length === 0) return; // nothing saved to play (shouldn't happen -- ensureStarterMap guarantees one)
+  let winner = maps[0], bestCount = -1, tied = [];
+  for (const m of maps) {
+    const c = tallyFor(m.id);
+    if (c > bestCount) { bestCount = c; tied = [m]; }
+    else if (c === bestCount) tied.push(m);
+  }
+  winner = tied[Math.floor(Math.random() * tied.length)];
+  enterMap(winner);
+}
+
 /* ================= round start/end ================= */
 
 function enterMap(mapData) {
-  if (Date.now() < lobbyCooldownUntil) return; // locked out during the post-round cooldown
   const role = (DEBUG_FORCE_ROLE === 'monster' || DEBUG_FORCE_ROLE === 'survivor')
     ? DEBUG_FORCE_ROLE
     : K.pickRole(save.lobbySize);
@@ -1888,7 +2109,8 @@ function startSurvivorRound(mapData) {
     const skinDef = pickRandomUnlockedMonsterSkin();
     const monsterCell = randomSpawnCell(mapData.monsterSpawns, [GRID_W - 1, GRID_H - 1]);
     const mCell = cellCenter(monsterCell[0], monsterCell[1]);
-    monster = { group: buildMonsterMesh(skinDef), waypoints: [], lastRepath: -999 };
+    monster = { group: buildMonsterMesh(skinDef), waypoints: [], lastRepath: -999, moving: false };
+    monster.isModel = !!monster.group.userData.isModel;
     monster.group.position.set(mCell.x, 0, mCell.z);
     facilityGroup.add(monster.group);
 
@@ -1954,7 +2176,7 @@ function returnToLobby() {
   if (monster) { facilityGroup.remove(monster.group); monster = null; }
   for (const bot of bots) if (bot.alive) facilityGroup.remove(bot.group);
   bots = [];
-  lobbyCooldownUntil = Date.now() + LOBBY_COOLDOWN_MS;
+  startLobbyWaitPeriod();
   const spawn = lobbySpawnPoint();
   camera.position.copy(spawn);
   yaw = 0; pitch = 0; camera.rotation.set(pitch, yaw, 0, 'YXZ');
@@ -2016,6 +2238,18 @@ function animate() {
     refreshMapConsoleList();
   }
 
+  for (const crate of lobbyFloatingCrates) {
+    crate.position.y = crate.userData.floatBaseY + Math.sin(nowSec * 1.2 + crate.userData.floatSeed) * 0.15;
+    crate.rotation.y = nowSec * 0.4 + crate.userData.floatSeed;
+  }
+
+  // The lobby's 30s map vote always runs down on its own -- the player
+  // never chooses the exact moment a round starts, only (via votes) which
+  // map it'll be on.
+  if (gameStarted && currentArea === 'lobby' && !voteFinalized && Date.now() >= lobbyCooldownUntil) {
+    finalizeLobbyVote();
+  }
+
   const playing = isPlayingNow();
 
   if (playing) {
@@ -2023,12 +2257,15 @@ function animate() {
 
     let hintText = null;
     if (currentArea === 'lobby') {
-      const cooldownLeft = lobbyCooldownUntil - Date.now();
       for (const it of interactables) {
         if (distanceXZ(camera.position, it.position) < it.radius) {
-          hintText = (it.isMapDoor && cooldownLeft > 0)
-            ? 'Locked -- next round in ' + Math.ceil(cooldownLeft / 1000) + 's'
-            : it.hint;
+          if (it.isMapDoor) {
+            const count = tallyFor(it.mapId);
+            hintText = 'Press E to vote "' + it.mapName + '" -- ' + count + ' vote' + (count === 1 ? '' : 's')
+              + (playerVoteId === it.mapId ? ' (your vote)' : '');
+          } else {
+            hintText = it.hint;
+          }
           break;
         }
       }
@@ -2052,7 +2289,11 @@ function animate() {
   if (currentArea === 'facility') {
     tickDoors(dt);
     for (const fl of facilityLights) {
-      fl.light.intensity = fl.base * (0.85 + 0.15 * Math.sin(nowSec * 3 + fl.seed));
+      fl.light.intensity = fl.erratic
+        // Mines: two mismatched sine frequencies plus an occasional sharp
+        // dip toward near-dark, instead of the gentle steady pulse below.
+        ? fl.base * Math.max(0.05, 0.55 + 0.35 * Math.sin(nowSec * 9 + fl.seed) + 0.25 * Math.sin(nowSec * 2.2 + fl.seed * 1.7))
+        : fl.base * (0.85 + 0.15 * Math.sin(nowSec * 3 + fl.seed));
     }
   }
 
@@ -2061,7 +2302,7 @@ function animate() {
     if (bots.length > 0) tickBotsAI(dt, nowSec);
     if (mode === 'survivor') {
       tickMonsterAI(dt, nowSec);
-      if (monsterModel && monsterModel.mixer) monsterModel.mixer.update(dt);
+      if (monsterModel && monsterModel.mixer && monster.moving) monsterModel.mixer.update(dt);
       if (distanceXZ(camera.position, monster.group.position) < CATCH_RADIUS) endRound(false);
       for (const bot of bots) {
         if (bot.alive && distanceXZ(monster.group.position, bot.group.position) < CATCH_RADIUS) eliminateBot(bot);
@@ -2075,7 +2316,7 @@ function animate() {
     if (roundActive && roundTimeLeft <= 0) endRound(mode === 'survivor');
     if (roundActive) updateMatchHud();
   } else if (currentArea === 'lobby') {
-    updateMatchHud(); // ticks the post-round cooldown countdown
+    updateMatchHud(); // ticks the lobby map-vote countdown
   }
 
   renderer.render(scene, camera);
@@ -2084,6 +2325,7 @@ function animate() {
 /* ================= boot sequence ================= */
 
 ensureStarterMap();
+ensureMinesMap();
 buildLobby();
 camera.position.copy(lobbySpawnPoint());
 buildViewModel();

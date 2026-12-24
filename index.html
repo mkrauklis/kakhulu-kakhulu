@@ -59,20 +59,20 @@
   <div id="shop-modal" hidden>
     <div class="shop-window">
       <button id="shop-close" class="shop-close">X</button>
-      <h2>Skin Shop</h2>
+      <h2 id="shop-title">Skin Shop</h2>
       <div class="shop-tabs">
         <button id="tab-shop" class="shop-tab active">Shop</button>
         <button id="tab-wardrobe" class="shop-tab">Wardrobe</button>
       </div>
 
       <div id="shop-tab-content" class="shop-content">
-        <div class="roll-section">
+        <div class="roll-section" data-shop-category="hazmat">
           <h3>Hazmat Skins</h3>
           <pre id="hazmat-odds" class="odds-text"></pre>
           <button id="roll-hazmat" class="roll-button hazmat">Roll Hazmat Skin (50)</button>
           <div id="hazmat-roll-result" class="roll-result"></div>
         </div>
-        <div class="roll-section">
+        <div class="roll-section" data-shop-category="monster">
           <h3>Monster Skins</h3>
           <pre id="monster-odds" class="odds-text"></pre>
           <button id="roll-monster" class="roll-button monster">Roll Monster Skin (50)</button>
@@ -81,10 +81,14 @@
       </div>
 
       <div id="wardrobe-tab-content" class="shop-content" hidden>
-        <h3>Hazmat Skins</h3>
-        <div id="hazmat-wardrobe" class="wardrobe-grid"></div>
-        <h3>Monster Skins</h3>
-        <div id="monster-wardrobe" class="wardrobe-grid"></div>
+        <div data-shop-category="hazmat">
+          <h3>Hazmat Skins</h3>
+          <div id="hazmat-wardrobe" class="wardrobe-grid"></div>
+        </div>
+        <div data-shop-category="monster">
+          <h3>Monster Skins</h3>
+          <div id="monster-wardrobe" class="wardrobe-grid"></div>
+        </div>
       </div>
     </div>
   </div>
@@ -107,6 +111,6 @@
 </div>
 
 <script src="js/maplogic.js?v=4" defer></script>
-<script type="module" src="js/game.js?v=38"></script>
+<script type="module" src="js/game.js?v=45"></script>
 </body>
 </html>
