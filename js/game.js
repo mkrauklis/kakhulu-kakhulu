@@ -133,9 +133,52 @@ function makePbrMaterial(baseName, repeatX, repeatY, opts) {
 // Shared (one Texture/material instance reused everywhere) since every
 // crate/barrel/door-frame is roughly the same real-world scale, unlike
 // walls/floors below which each need their own per-surface repeat.
-const sharedCrateMat = makePbrMaterial('wood_planks', 1.5, 1.5);
 const sharedBarrelMat = makePbrMaterial('rusty_metal_02', 1, 1, { metalness: 0.5 });
 const sharedDoorFrameMat = makePbrMaterial('metal_plate_02', 2, 2, { metalness: 0.8, metalMap: true });
+
+// A styled sci-fi supply crate (direct reference: a red trunk-shaped case
+// with white corner/strap trim, rivets, and a handle) built entirely from
+// primitives -- a wide low body plus corner posts, top-and-bottom straps,
+// and a front handle, each its own material group on ONE merged geometry
+// so every crate instance is still a single draw call. Built once at
+// unit size and reused (via per-instance .scale) everywhere a crate
+// appears: the lobby's two floating shop crates, every random facility
+// decor crate, and every author-placed decor crate -- replacing the
+// former plain wood-textured cube.
+const crateBodyMat = new THREE.MeshStandardMaterial({ color: 0xa3271e, roughness: 0.55, metalness: 0.25 });
+const crateTrimMat = new THREE.MeshStandardMaterial({ color: 0xe9e4d8, roughness: 0.5, metalness: 0.15 });
+const crateHandleMat = new THREE.MeshStandardMaterial({ color: 0x241f1c, roughness: 0.6, metalness: 0.4 });
+const styledCrateGeo = (() => {
+  const w = 1, h = 0.62, d = 0.8, trimW = 0.1;
+  const geos = [new THREE.BoxGeometry(w, h, d)]; // group 0: body
+  for (const sx of [-1, 1]) {
+    for (const sz of [-1, 1]) {
+      const post = new THREE.BoxGeometry(trimW, h * 1.03, trimW);
+      post.translate(sx * (w / 2 - trimW / 2), 0, sz * (d / 2 - trimW / 2));
+      geos.push(post); // groups 1-4: corner posts
+    }
+  }
+  for (const sz of [-1, 1]) {
+    const strap = new THREE.BoxGeometry(w * 1.02, h * 0.16, 0.06);
+    strap.translate(0, 0, sz * (d / 2 - 0.04));
+    geos.push(strap); // groups 5-6: front/back straps
+  }
+  const handle = new THREE.BoxGeometry(w * 0.3, h * 0.26, 0.06);
+  handle.translate(0, -h * 0.05, d / 2 + 0.02);
+  geos.push(handle); // group 7: handle
+  return mergeBufferGeometries(geos, true);
+})();
+const styledCrateMats = [
+  crateBodyMat,
+  crateTrimMat, crateTrimMat, crateTrimMat, crateTrimMat,
+  crateTrimMat, crateTrimMat,
+  crateHandleMat,
+];
+function buildStyledCrate(size) {
+  const mesh = new THREE.Mesh(styledCrateGeo, styledCrateMats);
+  mesh.scale.setScalar(size);
+  return mesh;
+}
 
 /* ================= real (CC0) glTF monster model ================= */
 // "The Minion" from Kay Lousberg's KayKit Character Pack: Skeletons
@@ -1485,7 +1528,7 @@ function buildLobby() {
   // static box, so the two read as a slightly supernatural "shop" rather
   // than more lobby furniture identical to the Map Console kiosk.
   function buildFloatingShopCrate(x, z, category, label) {
-    const crate = new THREE.Mesh(new THREE.BoxGeometry(1.3, 1.3, 1.3), sharedCrateMat);
+    const crate = buildStyledCrate(1.4);
     crate.position.set(x, 1.5, z);
     crate.castShadow = true; crate.receiveShadow = true;
     crate.userData.floatSeed = Math.random() * 10;
@@ -1777,8 +1820,8 @@ function buildFacility(mapData) {
         const size = 0.6 + Math.random() * 0.8;
         const ox = cx + (Math.random() - 0.5) * (CELL_SIZE - 3);
         const oz = cz + (Math.random() - 0.5) * (CELL_SIZE - 3);
-        const crate = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), sharedCrateMat);
-        crate.position.set(ox, size / 2, oz);
+        const crate = buildStyledCrate(size);
+        crate.position.set(ox, size * 0.31, oz); // half of the template's own 0.62 height
         crate.rotation.y = Math.random() * Math.PI * 2;
         crate.castShadow = true; crate.receiveShadow = true;
         facilityGroup.add(crate);
@@ -1848,8 +1891,8 @@ function buildFacility(mapData) {
       facilityColliders.push({ minX: dx - 0.3, maxX: dx + 0.3, minZ: dz - 0.3, maxZ: dz + 0.3 });
     } else { // 'crate', and any unrecognized future decor type as a safe default
       const size = 1.0;
-      const crate = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), sharedCrateMat);
-      crate.position.set(dx, size / 2, dz);
+      const crate = buildStyledCrate(size);
+      crate.position.set(dx, size * 0.31, dz);
       crate.castShadow = true; crate.receiveShadow = true;
       facilityGroup.add(crate);
       facilityColliders.push({ minX: dx - size / 2, maxX: dx + size / 2, minZ: dz - size / 2, maxZ: dz + size / 2 });
