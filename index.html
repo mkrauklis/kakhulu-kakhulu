@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Kakhulu Kakhulu</title>
 <meta name="description" content="Kakhulu Kakhulu — survive 5 minutes as a hazmat worker hunted by a monster in a maze facility, or play as the monster yourself.">
-<link rel="stylesheet" href="css/game.css?v=6">
+<link rel="stylesheet" href="css/game.css?v=7">
 <!-- js/game.js is now a type="module" script (see its own top-of-file
      comment for why -- real glTF character models need GLTFLoader,
      which three.js only ships as an ES module addon) and imports three.js
@@ -33,6 +33,7 @@
 
   <div id="hud">
     <div id="currency-display">0 Currency</div>
+    <div id="afk-indicator" hidden>AFK MODE -- press F to rejoin rounds</div>
     <div id="match-banner">
       <div id="match-timer"></div>
       <div id="match-status"></div>
@@ -50,7 +51,7 @@
   <div id="blocker">
     <div class="msg">
       <h2>Kakhulu Kakhulu</h2>
-      <p>WASD to move, mouse to look, Shift to run, E to interact / close doors.</p>
+      <p>WASD to move, mouse to look, Shift to run, E to interact / close doors, F to toggle AFK mode.</p>
       <p id="start-hint">Click to drop in. Esc to pause. (If your browser won't lock the mouse, click-and-drag to look instead.)</p>
       <p class="hint-small">You wake up in the lobby. Visit the Shop to spend currency, the Map Console to browse maps, or step through a map's door to start a round -- you'll randomly be the Survivor or the Monster.</p>
     </div>
@@ -111,6 +112,6 @@
 </div>
 
 <script src="js/maplogic.js?v=4" defer></script>
-<script type="module" src="js/game.js?v=114"></script>
+<script type="module" src="js/game.js?v=123"></script>
 </body>
 </html>

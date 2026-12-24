@@ -48,6 +48,18 @@ canvas.game-canvas {
   font-size: 1rem;
 }
 
+#afk-indicator {
+  position: absolute;
+  top: 60px;
+  right: 16px;
+  background: rgba(20, 20, 25, 0.75);
+  color: #6fd6ff;
+  font-weight: 700;
+  padding: 0.4rem 0.8rem;
+  border-radius: 6px;
+  font-size: 0.85rem;
+}
+
 #match-banner {
   position: absolute;
   top: 14px;

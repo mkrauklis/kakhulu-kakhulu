@@ -398,6 +398,11 @@ gltfLoader.load('models/quaternius-hazmat/Character_Hazmat.glb', (gltf) => { // 
   viewModelGroup.add(hazmatArms);
   viewModelGroup.userData.hazmatArms = hazmatArms;
   applyViewModelSkin();
+  // The lobby's idle wander bots (see spawnLobbyBots) were already built
+  // with the procedural placeholder if buildLobby() ran before this load
+  // resolved, which it normally does -- rebuild them now that the real
+  // model is ready.
+  if (lobbyGroup) spawnLobbyBots();
 }, undefined, (err) => console.error('Hazmat survivor model failed to load, falling back to the procedural mesh:', err));
 
 /* ================= procedural canvas textures ================= */
@@ -1660,10 +1665,21 @@ document.addEventListener('mousemove', (e) => {
 // the dive is triggered) before the player can jump again at all.
 const JUMP_SPEED = 4.2;
 const GRAVITY = 14;
-const DIVE_FORWARD_SPEED = 9;
+// Direct request: "when you dive you speed up really fast then slow down
+// and stop for 0.5sec". The burst itself is still instantaneous (nothing
+// is faster than jumping straight to top speed), raised from 9 to 13 so
+// that burst actually reads as "really fast" rather than just a brisk
+// jog; SLIDE_DECAY_RATE is new and much steeper than the old single 3.5
+// (airborne)/6 (grounded) decay pair, so the slow-down after landing is a
+// quick, deliberate brake instead of a long gradual coast. STAND_UP_MS
+// (the frozen stop once velocity actually hits 0) is now exactly the
+// requested 500ms, down from 650.
+const DIVE_FORWARD_SPEED = 13;
 const DIVE_DOWNWARD_BOOST = 2.5;
+const DIVE_AIRBORNE_DECAY_RATE = 3.5;
+const DIVE_SLIDE_DECAY_RATE = 14;
 const DIVE_COOLDOWN_MS = 3000;
-const STAND_UP_MS = 650;
+const STAND_UP_MS = 500;
 let verticalVelocity = 0;
 let jumpCount = 0; // 0 = grounded, 1 = single jump used (airborne), 2 = dove (airborne)
 let diveVelX = 0, diveVelZ = 0;
@@ -1731,9 +1747,11 @@ function movePlayer(dt) {
     if (!isBlocked(stepX, camera.position.z)) camera.position.x = stepX; else diveVelX = 0;
     const stepZ = camera.position.z + diveVelZ * dt;
     if (!isBlocked(camera.position.x, stepZ)) camera.position.z = stepZ; else diveVelZ = 0;
-    // Sliding (grounded, post-landing) loses speed faster than the dive's
-    // own airborne momentum does -- floor friction, not just air drag.
-    const decay = Math.max(0, 1 - dt * (moveState === 'sliding' ? 6 : 3.5));
+    // Sliding (grounded, post-landing) loses speed much faster than the
+    // dive's own airborne momentum does -- floor friction, not just air
+    // drag -- so the burst reads as speed-up-then-hard-brake rather than
+    // a long gradual coast to a stop.
+    const decay = Math.max(0, 1 - dt * (moveState === 'sliding' ? DIVE_SLIDE_DECAY_RATE : DIVE_AIRBORNE_DECAY_RATE));
     diveVelX *= decay; diveVelZ *= decay;
     if (Math.hypot(diveVelX, diveVelZ) < 0.05) { diveVelX = 0; diveVelZ = 0; }
   }
@@ -1788,6 +1806,7 @@ document.addEventListener('keydown', (e) => {
     case 'ShiftLeft': case 'ShiftRight': keys.shift = true; break;
     case 'KeyE': tryInteract(); break;
     case 'Space': e.preventDefault(); tryJump(); break;
+    case 'KeyF': if (isPlayingNow()) toggleAfkMode(); break;
   }
 });
 document.addEventListener('keyup', (e) => {
@@ -1813,13 +1832,31 @@ let lobbyGroup = null;
 // it's built, so a randomly-placed barrel can be rerolled away from it
 // instead of landing on top of / inside it.
 let lobbyKeepClearZones = [];
+// "Make it so you can see the AI in the lobby" -- direct request. A
+// handful of idle hazmat-suited bots (the same mesh used for in-round
+// survivor bots) wander the lobby forever once buildLobby() spawns them
+// at boot -- not tied to any round, just ambient company so the lobby
+// doesn't read as completely empty between rounds. See buildLobby's own
+// spawn loop and tickLobbyBots below.
+let lobbyBots = [];
 
 function lobbySpawnPoint() { return new THREE.Vector3(0, EYE_H, 2); }
 
+// All three built-in maps are 10x10 with a lowered door chance (0.3 ->
+// 0.12) -- direct request to shrink the grid and thin out the doors,
+// which at the old 20x20/0.3 defaults added up to a lot of stop-and-open
+// interruptions to cross the whole map. Re-generated in place (not just
+// "create if totally missing") so a save from before this change still
+// gets the new size/door count rather than being stuck at the old one
+// forever -- same "always re-apply" spirit as carveMinesStartRoom below.
+const BUILTIN_MAP_SIZE = 10;
+const BUILTIN_MAP_DOOR_CHANCE = 0.12;
 function ensureStarterMap() {
-  if (K.listMaps(window.localStorage).length === 0) {
-    const starter = K.createEmptyMap(20, 20, 'Starter Facility');
-    K.randomizeMaze(starter, Math.random);
+  const existing = K.listMaps(window.localStorage).find((m) => m.name === 'Starter Facility');
+  if (!existing || existing.width !== BUILTIN_MAP_SIZE || existing.height !== BUILTIN_MAP_SIZE) {
+    const starter = K.createEmptyMap(BUILTIN_MAP_SIZE, BUILTIN_MAP_SIZE, 'Starter Facility');
+    K.randomizeMaze(starter, Math.random, BUILTIN_MAP_DOOR_CHANCE);
+    if (existing) starter.id = existing.id; // keep the same id so it isn't a brand-new map in the console's list
     K.saveMap(window.localStorage, starter);
   }
 }
@@ -1854,25 +1891,32 @@ function ensureMinesMap() {
   // (not just a freshly-created one), so a browser that already had a
   // Mines map saved from before this room existed still gets it on next
   // load, rather than needing the map deleted and regenerated by hand.
+  // Same treatment for the grid size/door chance -- see BUILTIN_MAP_SIZE.
   let mines = K.listMaps(window.localStorage).find((m) => m.name === 'Mines');
-  if (!mines) {
-    mines = K.createEmptyMap(20, 20, 'Mines');
-    K.randomizeMaze(mines, Math.random);
+  if (!mines || mines.width !== BUILTIN_MAP_SIZE || mines.height !== BUILTIN_MAP_SIZE) {
+    const id = mines ? mines.id : undefined;
+    mines = K.createEmptyMap(BUILTIN_MAP_SIZE, BUILTIN_MAP_SIZE, 'Mines');
+    if (id) mines.id = id;
+    K.randomizeMaze(mines, Math.random, BUILTIN_MAP_DOOR_CHANCE);
   }
   carveMinesStartRoom(mines);
   K.saveMap(window.localStorage, mines);
 }
 // A third built-in map -- a flooded sewer network. Unlike Mines it needs
 // no special start-room carving (a plain generated maze reads fine as a
-// sewer's tunnel network), so this is just "create once if missing" --
+// sewer's tunnel network), so this just (re)creates it at the shared
+// built-in size/door chance if it's missing or the wrong size --
 // buildFacility()'s own isSewer branch (see its comments) supplies all of
 // the actual sewer look: damp mossy-brick/concrete textures, a partial
 // water fill, sloshing footstep audio, and movement ripples.
 function ensureSewerMap() {
-  if (K.listMaps(window.localStorage).some((m) => m.name === 'Sewer')) return;
-  const sewer = K.createEmptyMap(20, 20, 'Sewer');
-  K.randomizeMaze(sewer, Math.random);
-  K.saveMap(window.localStorage, sewer);
+  const existing = K.listMaps(window.localStorage).find((m) => m.name === 'Sewer');
+  if (!existing || existing.width !== BUILTIN_MAP_SIZE || existing.height !== BUILTIN_MAP_SIZE) {
+    const sewer = K.createEmptyMap(BUILTIN_MAP_SIZE, BUILTIN_MAP_SIZE, 'Sewer');
+    K.randomizeMaze(sewer, Math.random, BUILTIN_MAP_DOOR_CHANCE);
+    if (existing) sewer.id = existing.id;
+    K.saveMap(window.localStorage, sewer);
+  }
 }
 
 // Sewer's partial flood fill -- direct request: "about 1/4 filled with
@@ -1900,8 +1944,10 @@ function buildSewerWater(spanX, spanZ) {
   ctx.fillStyle = '#000';
   ctx.fillRect(0, 0, size, size);
   const texture = new THREE.CanvasTexture(canvas);
+  // Dark green (direct request), not the previous teal -- a murkier,
+  // more stagnant-looking pool color.
   const mat = new THREE.MeshStandardMaterial({
-    color: 0x173f38, transparent: true, opacity: 0.82, roughness: 0.3, metalness: 0.1,
+    color: 0x142e12, transparent: true, opacity: 0.85, roughness: 0.3, metalness: 0.1,
     bumpMap: texture, bumpScale: 0.18, depthWrite: false,
   });
   const mesh = new THREE.Mesh(new THREE.PlaneGeometry(spanX + 4, spanZ + 4), mat);
@@ -1915,6 +1961,36 @@ function buildSewerWater(spanX, spanZ) {
     minZ: FACILITY_CENTER.z - (spanZ + 4) / 2, maxZ: FACILITY_CENTER.z + (spanZ + 4) / 2,
     trackers: new Map(), // mover object -> last {x, z} it was stamped at
   };
+}
+// Sewer: "vines hanging from the ceiling all over the place" -- direct
+// request. One drooping vine in a random subset of cells (not literally
+// every one of a 10x10 grid's cells -- that would be wall-to-wall
+// foliage), hanging from the dome ceiling built above down into the
+// room, each a TubeGeometry along a gentle 3-point curve for an organic
+// droop/sway rather than a stiff straight rod. Merged into one mesh, same
+// performance reason as every other per-cell prop in this file.
+const VINE_CHANCE = 0.4;
+function buildHangingVines() {
+  const vineMat = new THREE.MeshStandardMaterial({ color: 0x24401f, roughness: 0.9 });
+  const vineGeos = [];
+  for (let x = 0; x < GRID_W; x++) {
+    for (let y = 0; y < GRID_H; y++) {
+      if (Math.random() > VINE_CHANCE) continue;
+      const c = cellCenter(x, y);
+      const ox = (Math.random() - 0.5) * CELL_SIZE * 0.7;
+      const oz = (Math.random() - 0.5) * CELL_SIZE * 0.7;
+      const length = 1.2 + Math.random() * 1.8;
+      const sway = (Math.random() - 0.5) * 0.7;
+      const top = new THREE.Vector3(c.x + ox, WALL_HEIGHT, c.z + oz);
+      const mid = new THREE.Vector3(c.x + ox + sway * 0.5, WALL_HEIGHT - length * 0.5, c.z + oz + sway * 0.3);
+      const bottom = new THREE.Vector3(c.x + ox + sway, WALL_HEIGHT - length, c.z + oz + sway * 0.6);
+      const curve = new THREE.QuadraticBezierCurve3(top, mid, bottom);
+      vineGeos.push(new THREE.TubeGeometry(curve, 6, 0.025 + Math.random() * 0.02, 5, false));
+    }
+  }
+  if (vineGeos.length === 0) return;
+  const vines = new THREE.Mesh(mergeBufferGeometries(vineGeos), vineMat);
+  facilityGroup.add(vines);
 }
 // Draws one soft ripple at a world position into the water's ripple
 // canvas. `strength` scales both the blob's radius and brightness -- the
@@ -2238,7 +2314,49 @@ function buildLobby() {
     lobbyColliders.push({ minX: x - 0.8, maxX: x + 0.8, minZ: z - 0.8, maxZ: z + 0.8 });
     lobbyKeepClearZones.push({ x, z, r: 2.4 });
   }
-  buildFloatingShopCrate(-LOBBY_SIZE.x / 2 + 3, -6, 'hazmat', 'Hazmat Skin Shop');
+  // The Hazmat kiosk -- "the wardrobe", since hazmat skins are the
+  // survivor's own outfit -- is a grounded rusty metal locker instead of
+  // a floating crate: direct request, "make the wardrobe a rusty closet
+  // to the side of the lobby". Reuses sharedBarrelMat (the same
+  // rusty_metal_02 PBR material as the facility's barrels/minecart) for a
+  // worn, lived-in look rather than a new texture, and stays out of
+  // lobbyFloatingCrates -- a locker bobbing and spinning in place like
+  // the Monster kiosk's "slightly supernatural" crate would look absurd.
+  function buildRustyCloset(x, z, category, label) {
+    const group = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.1, 0.65), sharedBarrelMat);
+    body.position.y = 1.05;
+    group.add(body);
+
+    // Two door-sized panels with a visible center seam (rather than one
+    // flat slab) plus a handle each, so it reads as an openable closet.
+    const doorMat = new THREE.MeshStandardMaterial({ color: 0x332c25, roughness: 0.8, metalness: 0.4 });
+    for (const side of [-1, 1]) {
+      const door = new THREE.Mesh(new THREE.BoxGeometry(0.52, 1.9, 0.04), doorMat);
+      door.position.set(side * 0.265, 1.05, 0.335);
+      group.add(door);
+      const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.02, 0.02, 0.22, 8), sharedBarrelMat);
+      handle.rotation.z = Math.PI / 2;
+      handle.position.set(side * 0.46, 1.0, 0.37);
+      group.add(handle);
+    }
+    // A couple of raised ribs near the top, breaking up the flat door
+    // faces -- a cheap "worn metal locker" detail.
+    for (const vy of [1.65, 1.5]) {
+      const vent = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.04, 0.05), sharedBarrelMat);
+      vent.position.set(0, vy, 0.34);
+      group.add(vent);
+    }
+
+    group.position.set(x, 0, z);
+    enableShadows(group);
+    lobbyGroup.add(group);
+    interactables.push({ position: new THREE.Vector3(x, 1.1, z), radius: 3.2, hint: 'Press E to open the ' + label, onInteract: () => openShopModal(category) });
+    lobbyColliders.push({ minX: x - 0.6, maxX: x + 0.6, minZ: z - 0.4, maxZ: z + 0.4 });
+    lobbyKeepClearZones.push({ x, z, r: 2.4 });
+    return group;
+  }
+  buildRustyCloset(-LOBBY_SIZE.x / 2 + 3, -6, 'hazmat', 'Hazmat Skin Shop');
   buildFloatingShopCrate(-LOBBY_SIZE.x / 2 + 3, 6, 'monster', 'Monster Skin Shop');
 
   // Map Console kiosk.
@@ -2305,11 +2423,66 @@ function buildLobby() {
     lobbyColliders.push({ minX: x - 0.9, maxX: x + 0.9, minZ: z - 0.9, maxZ: z + 0.9 });
     lobbyKeepClearZones.push({ x, z, r: 0.9 }); // so the next barrel also keeps clear of this one
   }
+
+  spawnLobbyBots();
+}
+
+// Picks a random open floor spot inside the lobby, clear of furniture
+// (reusing the same lobbyKeepClearZones registry the barrel scatter
+// above checks against) -- used both for an idle lobby bot's starting
+// position and for its next wander target.
+function pickLobbyWanderTarget() {
+  for (let attempts = 0; attempts < 20; attempts++) {
+    const x = (Math.random() - 0.5) * (LOBBY_SIZE.x - 5);
+    const z = (Math.random() - 0.5) * (LOBBY_SIZE.z - 3);
+    if (!lobbyKeepClearZones.some((zone) => Math.hypot(x - zone.x, z - zone.z) < zone.r)) return { x, z };
+  }
+  return { x: 0, z: 0 };
+}
+// (Re)spawns the lobby's idle wandering bots -- called once from
+// buildLobby() itself (so there's *something* visible immediately) and
+// again from the hazmat model's own GLTFLoader onLoad callback once the
+// real rigged model is actually ready, since that load resolves well
+// after buildLobby() already ran and buildHazmatMesh() would otherwise
+// permanently fall back to the old procedural placeholder for these.
+function spawnLobbyBots() {
+  for (const bot of lobbyBots) lobbyGroup.remove(bot.group);
+  lobbyBots = [];
+  for (let i = 0; i < 3; i++) {
+    const spot = pickLobbyWanderTarget();
+    const group = buildHazmatMesh();
+    group.position.set(spot.x, 0, spot.z);
+    enableShadows(group);
+    lobbyGroup.add(group);
+    lobbyBots.push({ group, seed: Math.random() * 100, target: pickLobbyWanderTarget() });
+  }
+}
+// Slower than a round survivor's actual WALK_SPEED -- these are just
+// idling around, not fleeing anything.
+const LOBBY_BOT_SPEED = WALK_SPEED * 0.55;
+function tickLobbyBots(dt, nowSec) {
+  for (const bot of lobbyBots) {
+    const dx = bot.target.x - bot.group.position.x, dz = bot.target.z - bot.group.position.z;
+    const dist = Math.hypot(dx, dz);
+    let moving = false;
+    if (dist < 0.6) {
+      bot.target = pickLobbyWanderTarget();
+    } else {
+      const nx = dx / dist, nz = dz / dist;
+      bot.group.position.x += nx * LOBBY_BOT_SPEED * dt;
+      bot.group.position.z += nz * LOBBY_BOT_SPEED * dt;
+      bot.group.rotation.y = Math.atan2(nx, nz);
+      moving = true;
+    }
+    animateWalkCycle(bot.group.userData, moving, nowSec, bot.seed);
+    tickHazmatModelAnim(bot.group.userData, moving, dt);
+    bot.group.position.y = moving ? Math.abs(Math.sin(nowSec * WALK_CYCLE_SPEED + bot.seed)) * 0.04 : 0;
+  }
 }
 
 /* ================= facility (built from a saved map's data) ================= */
 
-const CELL_SIZE = 6.3; // 10% smaller than the original 7, now that maps default to a (much bigger) 20x20 grid
+const CELL_SIZE = 6.3; // kept at this size (down from an original 7) across the built-in maps' later resize from 20x20 to 10x10 -- not tied to grid size, just a corridor-width tuning value
 const WALL_THICKNESS = 0.4;
 const DOOR_CLOSED_DURATION = 5;
 const DOOR_COOLDOWN_DURATION = 10;
@@ -2421,10 +2594,49 @@ function buildFacility(mapData) {
         ceilingTex.repeat.set(spanX / 5, spanZ / 5);
         return new THREE.MeshStandardMaterial({ map: ceilingTex, roughness: 1 });
       })();
-  const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(spanX + 4, spanZ + 4), ceilingMat);
-  ceiling.rotation.x = Math.PI / 2;
-  ceiling.position.set(FACILITY_CENTER.x, WALL_HEIGHT, FACILITY_CENTER.z);
-  facilityGroup.add(ceiling);
+  if (isSewer) {
+    // Sewer: "sphere shaped tunnels instead of halls" -- direct request.
+    // One dome (an upper hemisphere, same concrete_moss material as the
+    // flat ceiling everywhere else) per cell instead of one flat plane,
+    // merged into a single mesh for the same performance reason every
+    // other per-cell/per-edge geometry in this function is merged rather
+    // than left as individual meshes. Radius is bigger than half the
+    // cell's own width, so neighboring domes overlap into each other's
+    // footprint and there's no flat gap at the seams -- the corridors
+    // read as one continuous round tunnel rather than a row of separate
+    // bumps. A flat backdrop plane still sits above the domes (cheap,
+    // never actually seen from inside them) purely so a thin true gap
+    // right at the maze's own outer corners shows more ceiling material
+    // instead of a flash of void.
+    const domeRadius = CELL_SIZE * 0.62;
+    const domeGeo = new THREE.SphereGeometry(domeRadius, 14, 8, 0, Math.PI * 2, 0, Math.PI / 2);
+    const domeGeos = [];
+    for (let x = 0; x < GRID_W; x++) {
+      for (let y = 0; y < GRID_H; y++) {
+        const c = cellCenter(x, y);
+        const g = domeGeo.clone();
+        g.translate(c.x, WALL_HEIGHT, c.z);
+        domeGeos.push(g);
+      }
+    }
+    const domesMerged = mergeBufferGeometries(domeGeos);
+    ceilingMat.side = THREE.BackSide; // seen from inside/underneath the dome
+    const domes = new THREE.Mesh(domesMerged, ceilingMat);
+    facilityGroup.add(domes);
+
+    const backdrop = new THREE.Mesh(new THREE.PlaneGeometry(spanX + 4, spanZ + 4), ceilingMat.clone());
+    backdrop.material.side = THREE.FrontSide;
+    backdrop.rotation.x = Math.PI / 2;
+    backdrop.position.set(FACILITY_CENTER.x, WALL_HEIGHT + domeRadius * 0.9, FACILITY_CENTER.z);
+    facilityGroup.add(backdrop);
+
+    buildHangingVines();
+  } else {
+    const ceiling = new THREE.Mesh(new THREE.PlaneGeometry(spanX + 4, spanZ + 4), ceilingMat);
+    ceiling.rotation.x = Math.PI / 2;
+    ceiling.position.set(FACILITY_CENTER.x, WALL_HEIGHT, FACILITY_CENTER.z);
+    facilityGroup.add(ceiling);
+  }
 
   if (isSewer) buildSewerWater(spanX, spanZ);
 
@@ -2468,6 +2680,15 @@ function buildFacility(mapData) {
   sharedDoorTex.repeat.set(doorSpanLength / 2.4, (WALL_HEIGHT - 0.3) / 2.4);
   sharedDoorTex.needsUpdate = true;
   const sharedDoorPanelMat = new THREE.MeshStandardMaterial({ map: sharedDoorTex, roughness: 0.55, metalness: 0.4 });
+  // A bright, always-on outline traced around every doorway opening --
+  // direct request, "make the doors visible by having an outline around
+  // them" -- so a door reads as a door at a glance, not just another wall
+  // segment, even before the hazard stripes or interact hint are visible.
+  // One shared LineBasicMaterial (doors are few enough post-10x10/lower-
+  // door-chance resize that merging the geometry too isn't worth it, see
+  // the wall-merging comment above for where that line actually matters).
+  const sharedDoorOutlineMat = new THREE.LineBasicMaterial({ color: 0xffd24a });
+  const sharedDoorIndicatorGeo = new THREE.SphereGeometry(0.09, 10, 8);
   function buildDoor(cx, cz, orientation) {
     const spanLength = doorSpanLength;
     const sizeX = orientation === 'vertical' ? WALL_THICKNESS : spanLength;
@@ -2482,10 +2703,38 @@ function buildFacility(mapData) {
     doorGroup.traverse((o) => { if (o.isMesh) o.castShadow = false; });
     doorGroup.position.set(cx, WALL_HEIGHT * 1.5, cz); // starts open: tucked up out of the doorway
     facilityGroup.add(doorGroup);
+
+    // The outline traces the doorway OPENING in the wall, not the sliding
+    // panel above -- added straight to facilityGroup (not as a child of
+    // doorGroup) so it stays put while doorGroup's own position animates
+    // between open/closed in tickDoors.
+    const outlineBox = new THREE.BoxGeometry(
+      orientation === 'vertical' ? WALL_THICKNESS + 0.02 : spanLength,
+      WALL_HEIGHT,
+      orientation === 'vertical' ? spanLength : WALL_THICKNESS + 0.02
+    );
+    const outline = new THREE.LineSegments(new THREE.EdgesGeometry(outlineBox), sharedDoorOutlineMat);
+    outline.position.set(cx, WALL_HEIGHT / 2, cz);
+    facilityGroup.add(outline);
+
+    // A small status-light sphere mounted above the doorway's center,
+    // visible from either approach direction -- tickDoors recolors it
+    // each frame: green once you're close enough to actually press E
+    // right now, red while closed/cooling down, dim amber if open but
+    // still out of interact range. Direct request: "a button that glows
+    // green when you are able to press it and glows red when it is on
+    // cooldown". A sphere (not a flat panel) so it reads the same from
+    // both sides without needing to orient it per approach direction.
+    const indicatorMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, emissive: 0x4a3a1a, emissiveIntensity: 0.6, roughness: 0.35 });
+    const indicator = new THREE.Mesh(sharedDoorIndicatorGeo, indicatorMat);
+    indicator.position.set(cx, WALL_HEIGHT - 0.35, cz);
+    facilityGroup.add(indicator);
+
     const door = {
       group: doorGroup, cx, cz,
       rect: { minX: cx - sizeX / 2, maxX: cx + sizeX / 2, minZ: cz - sizeZ / 2, maxZ: cz + sizeZ / 2 },
       state: 'open', timer: 0,
+      indicatorMat,
     };
     doors.push(door);
     return door;
@@ -2839,9 +3088,23 @@ function buildFacility(mapData) {
 
 function closeDoor(door) {
   if (door.state !== 'open') return;
+  // Direct request: "make it so you can't get trapped in a door when
+  // closing it" -- a closed door is a solid collider (see isBlocked),
+  // so letting one close while the player is still standing inside its
+  // own opening would embed them in that collider. Refuse the close (the
+  // door just stays open) rather than let that happen; stepping clear of
+  // the threshold and pressing E again closes it normally.
+  const r = door.rect;
+  if (camera.position.x > r.minX - PLAYER_R && camera.position.x < r.maxX + PLAYER_R
+      && camera.position.z > r.minZ - PLAYER_R && camera.position.z < r.maxZ + PLAYER_R) return;
   door.state = 'closed';
   door.timer = DOOR_CLOSED_DURATION;
 }
+// Colors for the per-door status sphere (see buildDoor's own comment):
+// green once it's actually pressable from here right now, red for the
+// whole closed+cooldown stretch where E does nothing at all, dim amber
+// for "open, but walk closer first".
+const DOOR_LIGHT_GREEN = 0x29ff5e, DOOR_LIGHT_RED = 0xff2a2a, DOOR_LIGHT_AMBER = 0x4a3a1a;
 function tickDoors(dt) {
   for (const door of doors) {
     if (door.state === 'closed' || door.state === 'cooldown') {
@@ -2853,6 +3116,13 @@ function tickDoors(dt) {
     }
     const targetY = door.state === 'closed' ? WALL_HEIGHT / 2 : WALL_HEIGHT * 1.5;
     door.group.position.y += (targetY - door.group.position.y) * Math.min(1, dt * 6);
+
+    const inRange = distanceXZ(camera.position, { x: door.cx, z: door.cz }) < DOOR_INTERACT_RADIUS;
+    const canPressNow = door.state === 'open' && inRange;
+    const color = canPressNow ? DOOR_LIGHT_GREEN : door.state === 'open' ? DOOR_LIGHT_AMBER : DOOR_LIGHT_RED;
+    door.indicatorMat.color.setHex(color);
+    door.indicatorMat.emissive.setHex(color);
+    door.indicatorMat.emissiveIntensity = canPressNow || door.state !== 'open' ? 1.8 : 0.6;
   }
 }
 
@@ -2903,6 +3173,46 @@ function bfsDistanceField(startX, startY) {
   }
   return dist;
 }
+// "Make the AI pathfind instead of following a grid" -- direct request.
+// bfsPath/bfsDistanceField above already give the monster/bots a real
+// shortest-path-over-the-maze-graph plan, not a blind wander, but
+// walking every raw path node (always an exact cell center) still reads
+// as grid-locked: a mover always travels squarely north/south/east/west
+// and turns a hard right angle at every single cell boundary, even
+// through a straight run of open corridor or a wide room where it could
+// cut the corner. hasLineOfSight/smoothPath below collapse a raw
+// cell-by-cell path into the fewest straight-line stretches a mover can
+// actually walk without clipping a wall or a closed door -- real
+// pathfinding's visual signature -- while still remembering every door
+// a collapsed stretch passed through, so door-aware behavior (the bots
+// closing one behind them) keeps firing even when that door's own cell
+// got folded into a longer stretch instead of stopped at individually.
+function hasLineOfSight(x1, z1, x2, z2) {
+  const dist = Math.hypot(x2 - x1, z2 - z1);
+  const steps = Math.max(1, Math.ceil(dist / 0.4));
+  for (let i = 1; i < steps; i++) {
+    const t = i / steps;
+    if (isBlocked(x1 + (x2 - x1) * t, z1 + (z2 - z1) * t)) return false;
+  }
+  return true;
+}
+function smoothPath(startX, startZ, rawNodes) {
+  const out = [];
+  let fromX = startX, fromZ = startZ, i = 0;
+  while (i < rawNodes.length) {
+    let furthest = i;
+    for (let j = rawNodes.length - 1; j > i; j--) {
+      if (hasLineOfSight(fromX, fromZ, rawNodes[j].x, rawNodes[j].z)) { furthest = j; break; }
+    }
+    const doors = [];
+    for (let k = i; k <= furthest; k++) if (rawNodes[k].door) doors.push(rawNodes[k].door);
+    out.push({ x: rawNodes[furthest].x, z: rawNodes[furthest].z, doors });
+    fromX = rawNodes[furthest].x; fromZ = rawNodes[furthest].z;
+    i = furthest + 1;
+  }
+  return out;
+}
+const BOT_LOOKAHEAD_STEPS = 5;
 
 /* ================= round state ================= */
 
@@ -2960,7 +3270,8 @@ function tickMonsterAI(dt, nowSec) {
       const path = bfsPath(monsterCell[0], monsterCell[1], cell[0], cell[1]);
       if (path && (bestPath === null || path.length < bestPath.length)) bestPath = path;
     }
-    monster.waypoints = (bestPath || []).map(([x, y]) => cellCenter(x, y));
+    monster.waypoints = smoothPath(monster.group.position.x, monster.group.position.z,
+      (bestPath || []).map(([x, y]) => cellCenter(x, y)));
   }
 
   let moving = false;
@@ -2995,32 +3306,41 @@ function tickBotsAI(dt, nowSec) {
 
   for (const bot of bots) {
     if (!bot.alive) continue;
-    if (!bot.waypoint || nowSec - bot.lastDecision > BOT_DECISION_INTERVAL) {
+    if (!bot.waypoints || bot.waypoints.length === 0 || nowSec - bot.lastDecision > BOT_DECISION_INTERVAL) {
       bot.lastDecision = nowSec;
-      const curCell = worldToCell(bot.group.position.x, bot.group.position.z);
-      const neighbors = (cellNeighbors.get(cellKey(curCell[0], curCell[1])) || []).filter((n) => !(n.door && n.door.state === 'closed'));
-      if (neighbors.length > 0) {
-        let best = neighbors[0], bestDist = -1;
+      // Climb the flow field a few cells ahead (not just the single best
+      // immediate neighbor) so there's an actual short path to smooth --
+      // see smoothPath's own comment above for why that matters.
+      const rawPath = [];
+      let cur = worldToCell(bot.group.position.x, bot.group.position.z);
+      for (let step = 0; step < BOT_LOOKAHEAD_STEPS; step++) {
+        const neighbors = (cellNeighbors.get(cellKey(cur[0], cur[1])) || []).filter((n) => !(n.door && n.door.state === 'closed'));
+        if (neighbors.length === 0) break;
+        let best = null, bestDist = -1;
         for (const n of neighbors) {
           const d = distField.has(cellKey(n.x, n.y)) ? distField.get(cellKey(n.x, n.y)) : -1;
           if (d > bestDist) { bestDist = d; best = n; }
         }
-        bot.waypoint = { target: cellCenter(best.x, best.y), doorCrossed: best.door };
+        if (!best) break;
+        const c = cellCenter(best.x, best.y);
+        rawPath.push({ x: c.x, z: c.z, door: best.door });
+        cur = [best.x, best.y];
       }
+      bot.waypoints = smoothPath(bot.group.position.x, bot.group.position.z, rawPath);
     }
     let moving = false;
-    if (bot.waypoint) {
-      const target = bot.waypoint.target;
+    if (bot.waypoints.length > 0) {
+      const target = bot.waypoints[0];
       const dx = target.x - bot.group.position.x, dz = target.z - bot.group.position.z;
       const dist = Math.hypot(dx, dz);
       if (dist < WAYPOINT_ARRIVE_DIST) {
-        if (bot.waypoint.doorCrossed && bot.waypoint.doorCrossed.state === 'open') {
-          const threatWorld = cellCenter(threatCell[0], threatCell[1]);
-          if (distanceXZ(threatWorld, { x: bot.waypoint.doorCrossed.cx, z: bot.waypoint.doorCrossed.cz }) < DOOR_CLOSE_ALERT_RADIUS) {
-            closeDoor(bot.waypoint.doorCrossed);
+        const threatWorld = cellCenter(threatCell[0], threatCell[1]);
+        for (const door of target.doors) {
+          if (door.state === 'open' && distanceXZ(threatWorld, { x: door.cx, z: door.cz }) < DOOR_CLOSE_ALERT_RADIUS) {
+            closeDoor(door);
           }
         }
-        bot.waypoint = null;
+        bot.waypoints.shift();
       } else {
         const nx = dx / dist, nz = dz / dist;
         bot.group.position.x += nx * WALK_SPEED * dt;
@@ -3046,6 +3366,18 @@ const matchTimerEl = document.getElementById('match-timer');
 const matchStatusEl = document.getElementById('match-status');
 const survivorsLeftEl = document.getElementById('survivors-left');
 const maskOverlayEl = document.getElementById('mask-overlay');
+const afkIndicatorEl = document.getElementById('afk-indicator');
+// Direct request: "add an afk mode where you wont get put into any
+// rounds" -- a simple session-only (not saved) toggle. finalizeLobbyVote
+// checks this and, when it's on, keeps re-opening the lobby's own vote
+// wait period forever instead of ever calling enterMap -- the player
+// just never leaves the lobby while it's set.
+let afkMode = false;
+function toggleAfkMode() {
+  afkMode = !afkMode;
+  afkIndicatorEl.hidden = !afkMode;
+  updateMatchHud();
+}
 function formatTime(totalSeconds) {
   const s = Math.max(0, Math.ceil(totalSeconds));
   const m = Math.floor(s / 60), sec = s % 60;
@@ -3054,7 +3386,11 @@ function formatTime(totalSeconds) {
 function updateMatchHud() {
   if (!roundActive) {
     const cooldownLeft = lobbyCooldownUntil - Date.now();
-    if (currentArea === 'lobby' && cooldownLeft > 0) {
+    if (currentArea === 'lobby' && afkMode) {
+      matchTimerEl.textContent = '';
+      matchStatusEl.textContent = 'AFK MODE -- NOT JOINING ROUNDS';
+      survivorsLeftEl.textContent = '';
+    } else if (currentArea === 'lobby' && cooldownLeft > 0) {
       matchTimerEl.textContent = formatTime(cooldownLeft / 1000);
       matchStatusEl.textContent = 'NEXT ROUND STARTS IN -- VOTE FOR A MAP';
       survivorsLeftEl.textContent = '';
@@ -3156,6 +3492,7 @@ function castMapVote(mapId) {
 }
 function finalizeLobbyVote() {
   voteFinalized = true;
+  if (afkMode) { startLobbyWaitPeriod(); return; } // never actually enter a round while AFK
   const maps = K.listMaps(window.localStorage);
   if (maps.length === 0) return; // nothing saved to play (shouldn't happen -- ensureStarterMap guarantees one)
   let winner = maps[0], bestCount = -1, tied = [];
@@ -3203,7 +3540,7 @@ function startSurvivorRound(mapData) {
     for (let i = 0; i < botCount; i++) {
       const cell = randomSpawnCell(mapData.survivorSpawns, [0, 0]);
       const pos = cellCenter(cell[0], cell[1]);
-      const bot = { group: buildHazmatMesh(), seed: Math.random() * 100, alive: true, waypoint: null, lastDecision: -999 };
+      const bot = { group: buildHazmatMesh(), seed: Math.random() * 100, alive: true, waypoints: [], lastDecision: -999 };
       bot.group.position.set(pos.x, 0, pos.z);
       facilityGroup.add(bot.group);
       bots.push(bot);
@@ -3238,7 +3575,7 @@ function startMonsterRound(mapData) {
     for (let i = 0; i < botCount; i++) {
       const cell = randomSpawnCell(mapData.survivorSpawns, [0, 0]);
       const pos = cellCenter(cell[0], cell[1]);
-      const bot = { group: buildHazmatMesh(), seed: Math.random() * 100, alive: true, waypoint: null, lastDecision: -999 };
+      const bot = { group: buildHazmatMesh(), seed: Math.random() * 100, alive: true, waypoints: [], lastDecision: -999 };
       bot.group.position.set(pos.x, 0, pos.z);
       facilityGroup.add(bot.group);
       bots.push(bot);
@@ -3429,6 +3766,7 @@ function animate() {
     if (roundActive) updateMatchHud();
   } else if (currentArea === 'lobby') {
     updateMatchHud(); // ticks the lobby map-vote countdown
+    tickLobbyBots(dt, nowSec);
   }
 
   renderer.render(scene, camera);
