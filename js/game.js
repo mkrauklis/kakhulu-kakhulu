@@ -136,6 +136,45 @@ const sharedCrateMat = makePbrMaterial('wood_planks', 1.5, 1.5);
 const sharedBarrelMat = makePbrMaterial('rusty_metal_02', 1, 1, { metalness: 0.5 });
 const sharedDoorFrameMat = makePbrMaterial('metal_plate_02', 2, 2, { metalness: 0.8, metalMap: true });
 
+/* ================= real (CC0) glTF monster model ================= */
+// "The Minion" from Kay Lousberg's KayKit Character Pack: Skeletons
+// (CC0, kaylousberg.com -- see models/kaykit-skeletons/License.txt),
+// reskinned at runtime per the existing MONSTER_SKINS gacha (recolor
+// the body material, recolor+relight the glowing-eyes material) rather
+// than swapping meshes per skin. Walk cycle is retargeted from Kay
+// Lousberg's separate shared "Rig_Medium" animation set -- the character
+// and the animation glb both use the same bone names, so three.js's
+// AnimationMixer can just play the clip directly on this model's own
+// skeleton with no manual retargeting step.
+//
+// Only one monster exists at a time in this single-player game (never
+// two rounds' worth of monsters alive simultaneously), so the loaded
+// template is reused/reparented/repainted in place each round rather
+// than cloned -- plain Object3D.clone() doesn't correctly re-bind a
+// SkinnedMesh's skeleton anyway (that needs three/addons' SkeletonUtils,
+// not worth adding for a model this project never needs two copies of).
+const gltfLoader = new GLTFLoader();
+let monsterModel = null; // { root, skeletonMat, glowMat, walkClip, mixer, eyeLight }
+Promise.all([
+  new Promise((resolve, reject) => gltfLoader.load('models/kaykit-skeletons/Skeleton_Minion.glb', resolve, undefined, reject)),
+  new Promise((resolve, reject) => gltfLoader.load('models/kaykit-skeletons/Rig_Medium_MovementBasic.glb', resolve, undefined, reject)),
+]).then(([charGltf, animGltf]) => {
+  const root = charGltf.scene;
+  let skeletonMat = null, glowMat = null;
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    o.castShadow = true; o.receiveShadow = true;
+    if (o.material.name === 'skeleton') skeletonMat = o.material;
+    else if (o.material.name === 'Glow') glowMat = o.material;
+  });
+  glowMat.emissiveIntensity = 1.5;
+  const walkClip = animGltf.animations.find((a) => a.name === 'Walking_B');
+  const eyeLight = new THREE.PointLight(0xffffff, 1.2, 5);
+  eyeLight.position.set(0, 1.64, 0.26); // local offset to the model's own eye sockets, measured once
+  root.add(eyeLight);
+  monsterModel = { root, skeletonMat, glowMat, walkClip, mixer: null, eyeLight };
+}).catch((err) => console.error('Monster model failed to load, falling back to the procedural mesh:', err));
+
 /* ================= procedural canvas textures ================= */
 // No external image assets -- same "no build step" convention as the
 // sky gradient above, just for ceilings and small trim/detail materials.
@@ -717,6 +756,32 @@ function buildMonsterLeg(sideSign, color) {
   return g;
 }
 function buildMonsterMesh(skinDef) {
+  if (monsterModel) return buildMonsterMeshFromModel(skinDef);
+  return buildMonsterMeshProcedural(skinDef);
+}
+// Reparents and repaints the single loaded glTF monster template (see
+// its loading comment above) rather than building new geometry --
+// headScale/accessory (antlers, head crest, gaping mouth) only applied
+// to the old procedural box body and don't carry over; body + eye color
+// are what actually distinguish MONSTER_SKINS, and both still apply.
+function buildMonsterMeshFromModel(skinDef) {
+  const group = new THREE.Group();
+  const { root, skeletonMat, glowMat, walkClip } = monsterModel;
+  group.add(root); // reparents (THREE.Object3D.add moves it out of any previous parent)
+
+  skeletonMat.color.setHex(skinDef.color);
+  glowMat.color.setHex(skinDef.eyeColor);
+  glowMat.emissive.setHex(skinDef.eyeColor);
+  monsterModel.eyeLight.color.setHex(skinDef.eyeColor);
+
+  if (monsterModel.mixer) monsterModel.mixer.stopAllAction();
+  const mixer = new THREE.AnimationMixer(root);
+  mixer.clipAction(walkClip).play();
+  monsterModel.mixer = mixer;
+
+  return group;
+}
+function buildMonsterMeshProcedural(skinDef) {
   const group = new THREE.Group();
   const bodyMat = new THREE.MeshStandardMaterial({ color: skinDef.color, roughness: 0.85 });
   const headScale = skinDef.headScale || 1;
@@ -1996,6 +2061,7 @@ function animate() {
     if (bots.length > 0) tickBotsAI(dt, nowSec);
     if (mode === 'survivor') {
       tickMonsterAI(dt, nowSec);
+      if (monsterModel && monsterModel.mixer) monsterModel.mixer.update(dt);
       if (distanceXZ(camera.position, monster.group.position) < CATCH_RADIUS) endRound(false);
       for (const bot of bots) {
         if (bot.alive && distanceXZ(monster.group.position, bot.group.position) < CATCH_RADIUS) eliminateBot(bot);

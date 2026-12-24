@@ -82,12 +82,23 @@ Equip owned skins from the Wardrobe tab in the shop.
 
 ## Tech
 
-Classic (non-module) Three.js, pinned to r149 via a CDN `<script>` tag
--- no bundler, no `import`, so the page works even opened directly via
-`file://`. All textures are generated procedurally on a `<canvas>` at
-load time; there are no external image/model assets -- including the
-first-person gloves, whose worn-rubber look (grain, creases, wet
-highlights) is a generated texture rather than a photo. Shadow mapping,
+Three.js r149, loaded as an ES module via an import map in `index.html`
+(`"three"` / `"three/examples/jsm/"` both resolve to a pinned
+`unpkg.com` CDN build) so `js/game.js` can `import` `GLTFLoader`
+directly -- no bundler, still no build step, but the page now needs to
+be served over http(s) rather than opened directly via `file://`
+(`js/maplogic.js` stays a classic script and is unaffected). Crates,
+barrels, walls, floors, and door frames use real CC0 PBR photo
+textures (diffuse/normal/roughness/metalness) from Poly Haven, tiled
+onto procedural geometry -- see `textures/CREDITS.md`. The Survivor-
+round monster is a real CC0 rigged glTF character (Kay Lousberg's
+KayKit Skeletons "Minion", `models/kaykit-skeletons/`), reskinned per
+MONSTER_SKINS by recoloring its body/eye materials and eye-glow light
+rather than swapping meshes, with its walk cycle retargeted from
+KayKit's separate shared-rig animation pack via a plain
+`THREE.AnimationMixer` (same bone names, no extra retargeting code
+needed). The first-person gloves and ceilings still use textures
+generated procedurally on a `<canvas>` at load time. Shadow mapping,
 ACES filmic tone mapping, a wetter-looking facility floor, and
 higher-resolution procedural textures are enabled for fidelity. As a
 Survivor, a CSS vignette overlay frames the view like a gas-mask lens.
