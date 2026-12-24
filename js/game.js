@@ -1238,18 +1238,26 @@ const GRAVITY = 14;
 const DIVE_FORWARD_SPEED = 9;
 const DIVE_DOWNWARD_BOOST = 2.5;
 const DIVE_COOLDOWN_MS = 3000;
+const STAND_UP_MS = 650;
 let verticalVelocity = 0;
 let jumpCount = 0; // 0 = grounded, 1 = single jump used (airborne), 2 = dove (airborne)
 let diveVelX = 0, diveVelZ = 0;
 let diveCooldownUntil = 0;
+// A dive now commits the player: WASD is locked out from the moment it
+// triggers ('diving') through landing-and-sliding-to-a-stop ('sliding')
+// and a brief forced recovery ('standing') before normal control resumes
+// -- previously the player could freely steer at full speed throughout a
+// dive, which made the "lunge" meaningless.
+let moveState = 'normal'; // 'normal' | 'diving' | 'sliding' | 'standing'
+let standUpUntil = 0;
 
 function resetJumpState() {
-  verticalVelocity = 0; jumpCount = 0; diveVelX = 0; diveVelZ = 0;
+  verticalVelocity = 0; jumpCount = 0; diveVelX = 0; diveVelZ = 0; moveState = 'normal';
 }
 function tryJump() {
   if (!isPlayingNow()) return;
   const now = Date.now();
-  if (jumpCount === 0) {
+  if (jumpCount === 0 && moveState === 'normal') {
     verticalVelocity = JUMP_SPEED;
     jumpCount = 1;
   } else if (jumpCount === 1 && now >= diveCooldownUntil) {
@@ -1266,24 +1274,29 @@ function tryJump() {
     verticalVelocity = -DIVE_DOWNWARD_BOOST;
     jumpCount = 2;
     diveCooldownUntil = now + DIVE_COOLDOWN_MS;
+    moveState = 'diving';
   }
 }
 
 function movePlayer(dt) {
   const speed = mode === 'monster' ? MONSTER_SPEED : (keys.shift ? RUN_SPEED : WALK_SPEED);
-  let mx = 0, mz = 0;
-  if (keys.w) mz -= 1;
-  if (keys.s) mz += 1;
-  if (keys.a) mx -= 1;
-  if (keys.d) mx += 1;
-  if (mx || mz) {
-    const len = Math.hypot(mx, mz); mx /= len; mz /= len;
-    const s = Math.sin(yaw), c = Math.cos(yaw);
-    const wx = mx * c + mz * s, wz = -mx * s + mz * c;
-    const stepX = camera.position.x + wx * speed * dt;
-    if (!isBlocked(stepX, camera.position.z)) camera.position.x = stepX;
-    const stepZ = camera.position.z + wz * speed * dt;
-    if (!isBlocked(camera.position.x, stepZ)) camera.position.z = stepZ;
+  // WASD is locked out for the whole dive -> slide -> stand-up sequence --
+  // only 'normal' responds to it. See the moveState comment above.
+  if (moveState === 'normal') {
+    let mx = 0, mz = 0;
+    if (keys.w) mz -= 1;
+    if (keys.s) mz += 1;
+    if (keys.a) mx -= 1;
+    if (keys.d) mx += 1;
+    if (mx || mz) {
+      const len = Math.hypot(mx, mz); mx /= len; mz /= len;
+      const s = Math.sin(yaw), c = Math.cos(yaw);
+      const wx = mx * c + mz * s, wz = -mx * s + mz * c;
+      const stepX = camera.position.x + wx * speed * dt;
+      if (!isBlocked(stepX, camera.position.z)) camera.position.x = stepX;
+      const stepZ = camera.position.z + wz * speed * dt;
+      if (!isBlocked(camera.position.x, stepZ)) camera.position.z = stepZ;
+    }
   }
 
   if (diveVelX || diveVelZ) {
@@ -1291,7 +1304,9 @@ function movePlayer(dt) {
     if (!isBlocked(stepX, camera.position.z)) camera.position.x = stepX; else diveVelX = 0;
     const stepZ = camera.position.z + diveVelZ * dt;
     if (!isBlocked(camera.position.x, stepZ)) camera.position.z = stepZ; else diveVelZ = 0;
-    const decay = Math.max(0, 1 - dt * 3.5);
+    // Sliding (grounded, post-landing) loses speed faster than the dive's
+    // own airborne momentum does -- floor friction, not just air drag.
+    const decay = Math.max(0, 1 - dt * (moveState === 'sliding' ? 6 : 3.5));
     diveVelX *= decay; diveVelZ *= decay;
     if (Math.hypot(diveVelX, diveVelZ) < 0.05) { diveVelX = 0; diveVelZ = 0; }
   }
@@ -1303,7 +1318,17 @@ function movePlayer(dt) {
       camera.position.y = EYE_H;
       verticalVelocity = 0;
       jumpCount = 0;
+      // Landing out of a dive doesn't hand control back yet -- the slide
+      // (still carrying diveVel momentum) has to finish first.
+      if (moveState === 'diving') moveState = 'sliding';
     }
+  }
+
+  if (moveState === 'sliding' && diveVelX === 0 && diveVelZ === 0) {
+    moveState = 'standing';
+    standUpUntil = Date.now() + STAND_UP_MS;
+  } else if (moveState === 'standing' && Date.now() >= standUpUntil) {
+    moveState = 'normal';
   }
 }
 
