@@ -733,12 +733,18 @@ function buildGloveGroup(sideSign) {
   g.userData.accentMat = cuffMat;
   return g;
 }
-// A clawed monster hand: a palm block, four long tapered finger bones
+// A clawed monster hand: a rounded palm, four long tapered finger bones
 // fanning forward off it (each capped with a dark cone claw tip), and a
 // splayed thumb -- deliberately long and skeletal-looking rather than
-// the hazmat glove's stubby box nubs. Takes either a color (builds its
-// own skin material) or an existing material (so a view-model hand can
-// share one material with its forearm for single-call recoloring).
+// the hazmat glove's stubby nubs. Takes either a color (builds its own
+// skin material) or an existing material (so a view-model hand can share
+// one material with its forearm for single-call recoloring). The palm
+// used to be a flat BoxGeometry slab -- fine behind long claw fingers at
+// a distance (third-person/the procedural monster body), but the exact
+// same "blocky" complaint that prompted buildGloveGroup's rework (see
+// its own comment) turned out to apply here too once checked from the
+// first-person claw view-model's own close-up camera angle, where the
+// box reads as a flat plank with the claws barely peeking out past it.
 function buildClawHand(sideSign, colorOrMat, scale) {
   scale = scale || 1;
   const g = new THREE.Group();
@@ -747,7 +753,8 @@ function buildClawHand(sideSign, colorOrMat, scale) {
     : new THREE.MeshStandardMaterial({ color: colorOrMat, roughness: 0.8 });
   const clawMat = new THREE.MeshStandardMaterial({ color: 0x15110c, roughness: 0.3, metalness: 0.2 });
 
-  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.16 * scale, 0.06 * scale, 0.13 * scale), skinMat);
+  const palm = new THREE.Mesh(new THREE.SphereGeometry(0.09 * scale, 10, 8), skinMat);
+  palm.scale.set(1, 0.5, 1.1);
   g.add(palm);
 
   const fingerDefs = [
