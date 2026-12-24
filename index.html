@@ -36,7 +36,7 @@
       <h2>Kakhulu Kakhulu</h2>
       <p>WASD to move, mouse to look, Shift to run, E to interact / close doors.</p>
       <p id="start-hint">Click to drop in. Esc to pause. (If your browser won't lock the mouse, click-and-drag to look instead.)</p>
-      <p class="hint-small">You wake up in the lobby. Visit the Shop to spend currency, the Map Console to browse maps, the Map Editor to build your own, or step through a map's door to start a round -- you'll randomly be the Survivor or the Monster.</p>
+      <p class="hint-small">You wake up in the lobby. Visit the Shop to spend currency, the Map Console to browse maps, or step through a map's door to start a round -- you'll randomly be the Survivor or the Monster.</p>
     </div>
   </div>
 
@@ -90,48 +90,7 @@
 
 </div>
 
-<div id="editor-screen" hidden>
-  <div class="editor-toolbar">
-    <div class="editor-toolbar-row ed-row-tools">
-      <span class="ed-row-label">Tool</span>
-      <button class="ed-tool active" data-tool="walls">Walls</button>
-      <button class="ed-tool" data-tool="survivor">Survivor</button>
-      <button class="ed-tool" data-tool="monster">Monster</button>
-      <button class="ed-tool" data-tool="light">Light</button>
-      <button class="ed-tool" data-tool="decor">Decor</button>
-      <button class="ed-tool" data-tool="erase">Erase</button>
-      <span class="ed-row-spacer"></span>
-      <button id="ed-save">Save</button>
-      <button id="ed-back">Back to Lobby</button>
-    </div>
-    <div id="ed-tool-hint" class="ed-tool-hint"></div>
-    <details class="ed-more">
-      <summary>Map settings &amp; file</summary>
-      <div class="editor-toolbar-row">
-        <label>Name <input id="ed-name" type="text" value="Untitled Map"></label>
-        <label>Width <input id="ed-width" type="number" min="2" max="20" value="20"></label>
-        <label>Height <input id="ed-height" type="number" min="2" max="20" value="20"></label>
-        <button id="ed-resize">Resize</button>
-        <button id="ed-randomize">Randomize Maze</button>
-      </div>
-      <div class="editor-toolbar-row">
-        <button id="ed-new">New</button>
-        <select id="ed-load"><option value="">Load existing map...</option></select>
-        <button id="ed-export">Export JSON</button>
-        <button id="ed-import">Import JSON</button>
-        <input id="ed-import-file" type="file" accept="application/json" hidden>
-        <button id="ed-delete">Delete</button>
-      </div>
-    </details>
-    <div id="ed-messages" class="ed-messages"></div>
-  </div>
-  <div class="editor-canvas-wrap">
-    <canvas id="editor-canvas"></canvas>
-  </div>
-</div>
-
 <script src="js/maplogic.js?v=4" defer></script>
-<script src="js/editor.js?v=5" defer></script>
-<script src="js/game.js?v=24" defer></script>
+<script src="js/game.js?v=26" defer></script>
 </body>
 </html>

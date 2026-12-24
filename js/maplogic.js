@@ -3,9 +3,9 @@
  * Deliberately has ZERO dependency on THREE.js or the DOM (beyond an
  * optional storage object, defaulting to window.localStorage) so it can
  * be loaded and unit-tested on its own, in a plain browser page with no
- * 3D engine involved -- see tests.html. js/editor.js and js/game.js both
- * depend on this file (loaded before either, as a classic script that
- * exposes everything on window.KKMapLogic).
+ * 3D engine involved -- see tests.html. js/game.js depends on this file
+ * (loaded first, as a classic script that exposes everything on
+ * window.KKMapLogic).
  *
  * Map schema (plain JSON-serializable object):
  *   {

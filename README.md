@@ -5,10 +5,9 @@ backend -- open `index.html` (or serve the folder with any static file
 server) and play.
 
 You wake up in a lobby facility. Walk up to the Shop kiosk to spend
-currency on cosmetic skins, the Map Console to browse and play saved
-maps, or the Map Editor kiosk to build your own. Each saved map also
-gets its own physical door in the lobby -- step through one to start a
-round on that map.
+currency on cosmetic skins, or the Map Console to browse and play saved
+maps. Each saved map also gets its own physical door in the lobby --
+step through one to start a round on that map.
 
 Entering a map randomly assigns you a role based on the **Lobby Size**
 setting (adjustable in the Map Console): with N simulated players in
@@ -38,34 +37,6 @@ player is picked as the monster each round, everyone else survives or
 bots fill empty slots) and was rebuilt from scratch as single-player
 browser instead. The Lobby Size / role-odds system is the single-player
 substitute for "sometimes you're the monster."
-
-## Map Editor
-
-Open the Map Editor from its lobby kiosk. It's a top-down 2D canvas
-editor, independent of the 3D game:
-
-- **Walls / Doors tool** -- click near a cell edge to cycle it
-  `wall -> open -> door -> wall`.
-- **Place Survivor Spawn / Place Monster Spawn tools** -- click inside a
-  cell to place or remove a spawn point. Multiple spawns of each type
-  are allowed; one is picked at random each round.
-- **Place Light tool** -- click a cell to toggle a point light there,
-  rendered in-game alongside the facility's own ambient lighting.
-- **Place Decor tool** -- click a cell to cycle a decoration through
-  barrel -> crate -> work light -> (none). The work light is a tripod
-  prop with a glowing twin-panel head and its own point light.
-- **Erase tool** -- click a cell to clear whatever's placed there
-  (spawn, light, or decor).
-- **Randomize Maze** -- generates a fresh maze (recursive-backtracker)
-  as a starting point to hand-edit further.
-- **Resize** -- change the grid's width/height, preserving any
-  overlapping edges.
-- **Save** -- stores the map to `localStorage`, where it shows up in
-  the lobby's Map Console and gets its own lobby door.
-- **Export JSON / Import JSON** -- download a map as a `.json` file, or
-  load one from disk. The map schema is documented at the top of
-  `js/maplogic.js`.
-- **Load existing map** -- continue editing a previously saved map.
 
 ## Controls
 
@@ -116,9 +87,8 @@ Survivor, a CSS vignette overlay frames the view like a gas-mask lens.
 Currency, unlocked/equipped skins, the Lobby Size setting, and all
 saved maps persist in `localStorage`.
 
-Maps are authored once (by hand in the Map Editor, or generated via its
-Randomize Maze button) and replayed as-is -- the facility is no longer
-regenerated fresh every round. A map is a grid of per-edge
+Maps are static, saved JSON and replayed as-is -- the facility is no
+longer regenerated fresh every round. A map is a grid of per-edge
 wall/open/door states (see `js/maplogic.js`), built into 3D geometry
 and a pathfinding adjacency graph by `js/game.js`'s `buildFacility`.
 
@@ -127,8 +97,6 @@ and a pathfinding adjacency graph by `js/game.js`'s `buildFacility`.
   dependency on the 3D game and is unit-tested directly in the browser
   via `tests.html` (open it and check for the PASS/FAIL summary --
   there's no Node.js-based test runner in this project).
-- `js/editor.js` -- the 2D map editor UI (plain `<canvas>` + DOM
-  toolbar), depends only on `js/maplogic.js`.
 - `js/game.js` -- the 3D game itself. The AI monster re-paths every
   half second via BFS toward whichever survivor (the player or a bot)
   is nearest by actual path length, treating a currently-closed door as

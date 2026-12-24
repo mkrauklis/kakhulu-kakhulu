@@ -12,10 +12,10 @@
  * filled by an AI survivor bot -- see js/maplogic.js's pickRole /
  * survivorBotCount for the pure, unit-tested version of this math.
  *
- * Maps are no longer regenerated fresh every round -- they're authored
- * in the Map Editor (js/editor.js), saved as JSON via js/maplogic.js's
- * map data model, and loaded by name through a lobby door. See
- * js/maplogic.js for the edge-grid map schema this file consumes.
+ * Maps are static, saved JSON (see js/maplogic.js's map data model) and
+ * loaded by name through a lobby door -- there's no in-browser map
+ * editor; js/maplogic.js documents the edge-grid map schema this file
+ * consumes.
  */
 
 function boot() {
@@ -407,8 +407,6 @@ const mapConsoleModal = document.getElementById('map-console-modal');
 const mapConsoleList = document.getElementById('map-console-list');
 const lobbySizeValueEl = document.getElementById('lobby-size-value');
 const lobbySizeOddsEl = document.getElementById('lobby-size-odds');
-const editorScreenEl = document.getElementById('editor-screen');
-
 function refreshLobbySizeUI() {
   lobbySizeValueEl.textContent = save.lobbySize;
   const pct = (K.monsterProbability(save.lobbySize) * 100).toFixed(1);
@@ -431,7 +429,7 @@ function refreshMapConsoleList() {
   if (maps.length === 0) {
     const note = document.createElement('div');
     note.className = 'map-empty-note';
-    note.textContent = 'No maps yet -- visit the Map Editor to build one.';
+    note.textContent = 'No maps available.';
     mapConsoleList.appendChild(note);
     return;
   }
@@ -484,16 +482,6 @@ function closeMapConsole() {
 }
 document.getElementById('map-console-close').addEventListener('click', closeMapConsole);
 
-function openMapEditor(mapId) {
-  controlsLocked = true;
-  document.exitPointerLock();
-  window.KKEditor.open(mapId, () => {
-    controlsLocked = false;
-    if (gameStarted) renderer.domElement.requestPointerLock();
-    buildLobby(); // the map list may have changed (saved/deleted) -- rebuild doors + console
-  });
-}
-
 /* ================= first-person view-model hands ================= */
 
 let viewModelGroup;
@@ -531,29 +519,170 @@ function buildGloveGroup(sideSign) {
   g.userData.gloveMat = gloveMat;
   return g;
 }
+// A clawed monster hand: a palm block, four long tapered finger bones
+// fanning forward off it (each capped with a dark cone claw tip), and a
+// splayed thumb -- deliberately long and skeletal-looking rather than
+// the hazmat glove's stubby box nubs. Takes either a color (builds its
+// own skin material) or an existing material (so a view-model hand can
+// share one material with its forearm for single-call recoloring).
+function buildClawHand(sideSign, colorOrMat, scale) {
+  scale = scale || 1;
+  const g = new THREE.Group();
+  const skinMat = (colorOrMat && colorOrMat.isMaterial)
+    ? colorOrMat
+    : new THREE.MeshStandardMaterial({ color: colorOrMat, roughness: 0.8 });
+  const clawMat = new THREE.MeshStandardMaterial({ color: 0x15110c, roughness: 0.3, metalness: 0.2 });
+
+  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.16 * scale, 0.06 * scale, 0.13 * scale), skinMat);
+  g.add(palm);
+
+  const fingerDefs = [
+    { x: -0.06, len: 0.21, spread: -0.32 },
+    { x: -0.02, len: 0.25, spread: -0.1 },
+    { x: 0.02, len: 0.25, spread: 0.1 },
+    { x: 0.06, len: 0.21, spread: 0.32 },
+  ];
+  for (const fd of fingerDefs) {
+    const finger = new THREE.Group();
+    finger.position.set(fd.x * scale, 0, -0.065 * scale);
+    finger.rotation.x = -1.15; // point forward/down off the palm's front edge
+    finger.rotation.z = fd.spread * sideSign;
+    const len = fd.len * scale;
+    const bone = new THREE.Mesh(new THREE.CylinderGeometry(0.012 * scale, 0.02 * scale, len, 6), skinMat);
+    bone.position.y = -len / 2;
+    finger.add(bone);
+    const claw = new THREE.Mesh(new THREE.ConeGeometry(0.018 * scale, 0.09 * scale, 6), clawMat);
+    claw.position.y = -len - 0.045 * scale;
+    finger.add(claw);
+    g.add(finger);
+  }
+
+  const thumb = new THREE.Group();
+  thumb.position.set(-0.09 * sideSign * scale, 0, 0.02 * scale);
+  thumb.rotation.x = -0.5;
+  thumb.rotation.z = 0.9 * sideSign;
+  const thumbLen = 0.14 * scale;
+  const thumbBone = new THREE.Mesh(new THREE.CylinderGeometry(0.014 * scale, 0.022 * scale, thumbLen, 6), skinMat);
+  thumbBone.position.y = -thumbLen / 2;
+  thumb.add(thumbBone);
+  const thumbClaw = new THREE.Mesh(new THREE.ConeGeometry(0.018 * scale, 0.07 * scale, 6), clawMat);
+  thumbClaw.position.y = -thumbLen - 0.035 * scale;
+  thumb.add(thumbClaw);
+  g.add(thumb);
+
+  g.userData.skinMat = skinMat;
+  return g;
+}
+// First-person claw view-model: a bony forearm sharing one material with
+// its hand, so applyViewModelSkin can recolor the whole arm in one call.
+function buildClawViewGroup(sideSign) {
+  const g = new THREE.Group();
+  const hand = buildClawHand(sideSign, 0xbeb9aa, 1.0);
+  const skinMat = hand.userData.skinMat;
+  const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 0.46, 10), skinMat);
+  forearm.rotation.x = Math.PI / 2.3;
+  forearm.position.set(0, -0.08, 0.22);
+  g.add(forearm);
+  hand.position.set(0, -0.02, -0.08);
+  hand.rotation.x = -0.1;
+  g.add(hand);
+  g.userData.skinMat = skinMat;
+  return g;
+}
 function buildViewModel() {
   viewModelGroup = new THREE.Group();
   camera.add(viewModelGroup);
-  const leftHand = buildGloveGroup(-1);
-  leftHand.position.set(-0.24, -0.34, -0.5);
-  leftHand.rotation.y = 0.12;
-  const rightHand = buildGloveGroup(1);
-  rightHand.position.set(0.24, -0.34, -0.5);
-  rightHand.rotation.y = -0.12;
-  viewModelGroup.add(leftHand, rightHand);
-  viewModelGroup.userData.leftHand = leftHand;
-  viewModelGroup.userData.rightHand = rightHand;
+  const leftGlove = buildGloveGroup(-1);
+  leftGlove.position.set(-0.24, -0.34, -0.5);
+  leftGlove.rotation.y = 0.12;
+  const rightGlove = buildGloveGroup(1);
+  rightGlove.position.set(0.24, -0.34, -0.5);
+  rightGlove.rotation.y = -0.12;
+  const leftClaw = buildClawViewGroup(-1);
+  leftClaw.position.set(-0.24, -0.34, -0.5);
+  leftClaw.rotation.y = 0.12;
+  const rightClaw = buildClawViewGroup(1);
+  rightClaw.position.set(0.24, -0.34, -0.5);
+  rightClaw.rotation.y = -0.12;
+  viewModelGroup.add(leftGlove, rightGlove, leftClaw, rightClaw);
+  viewModelGroup.userData.leftGlove = leftGlove;
+  viewModelGroup.userData.rightGlove = rightGlove;
+  viewModelGroup.userData.leftClaw = leftClaw;
+  viewModelGroup.userData.rightClaw = rightClaw;
 }
 function applyViewModelSkin() {
-  const def = mode === 'monster'
-    ? (MONSTER_BY_ID[save.equippedMonsterSkin] || MONSTER_SKINS[0])
-    : (HAZMAT_BY_ID[save.equippedHazmatSkin] || HAZMAT_SKINS[0]);
-  viewModelGroup.userData.leftHand.userData.gloveMat.color.setHex(def.color);
-  viewModelGroup.userData.rightHand.userData.gloveMat.color.setHex(def.color);
+  const monsterMode = mode === 'monster';
+  viewModelGroup.userData.leftGlove.visible = !monsterMode;
+  viewModelGroup.userData.rightGlove.visible = !monsterMode;
+  viewModelGroup.userData.leftClaw.visible = monsterMode;
+  viewModelGroup.userData.rightClaw.visible = monsterMode;
+  if (monsterMode) {
+    const def = MONSTER_BY_ID[save.equippedMonsterSkin] || MONSTER_SKINS[0];
+    viewModelGroup.userData.leftClaw.userData.skinMat.color.setHex(def.color);
+    viewModelGroup.userData.rightClaw.userData.skinMat.color.setHex(def.color);
+  } else {
+    const def = HAZMAT_BY_ID[save.equippedHazmatSkin] || HAZMAT_SKINS[0];
+    viewModelGroup.userData.leftGlove.userData.gloveMat.color.setHex(def.color);
+    viewModelGroup.userData.rightGlove.userData.gloveMat.color.setHex(def.color);
+  }
 }
 
 /* ================= character meshes ================= */
 
+// A hunched, clawed humanoid: boxy torso/head (unchanged from before, so
+// existing skin accessories still attach at the same spots) plus bent
+// arms ending in buildClawHand claws and simple bent legs, instead of a
+// floating armless/legless torso.
+function buildMonsterArm(sideSign, color) {
+  const g = new THREE.Group();
+  const skinMat = new THREE.MeshStandardMaterial({ color, roughness: 0.82 });
+  const upperLen = 0.42, foreLen = 0.4;
+
+  const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, upperLen, 8), skinMat);
+  upper.position.y = -upperLen / 2;
+  upper.rotation.z = 0.2 * sideSign;
+  g.add(upper);
+
+  const elbow = new THREE.Group();
+  elbow.position.set(0.08 * sideSign, -upperLen, 0);
+  elbow.rotation.x = -1.0;
+  g.add(elbow);
+
+  const fore = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, foreLen, 8), skinMat);
+  fore.position.y = -foreLen / 2;
+  elbow.add(fore);
+
+  const hand = buildClawHand(sideSign, skinMat, 1.6);
+  hand.position.y = -foreLen;
+  hand.rotation.x = 0.4;
+  elbow.add(hand);
+
+  return g;
+}
+function buildMonsterLeg(sideSign, color) {
+  const g = new THREE.Group();
+  const mat = new THREE.MeshStandardMaterial({ color, roughness: 0.85 });
+  const upperLen = 0.22, lowerLen = 0.2;
+
+  const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.08, upperLen, 8), mat);
+  upper.position.y = -upperLen / 2;
+  g.add(upper);
+
+  const knee = new THREE.Group();
+  knee.position.set(0, -upperLen, 0.02);
+  knee.rotation.x = 0.1;
+  g.add(knee);
+
+  const lower = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, lowerLen, 8), mat);
+  lower.position.y = -lowerLen / 2;
+  knee.add(lower);
+
+  const foot = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.05, 0.2), mat);
+  foot.position.set(0, -lowerLen, -0.04);
+  knee.add(foot);
+
+  return g;
+}
 function buildMonsterMesh(skinDef) {
   const group = new THREE.Group();
   const bodyMat = new THREE.MeshStandardMaterial({ color: skinDef.color, roughness: 0.85 });
@@ -562,6 +691,15 @@ function buildMonsterMesh(skinDef) {
   const torso = new THREE.Mesh(new THREE.BoxGeometry(0.6, 1.1, 0.35), bodyMat);
   torso.position.y = 0.95;
   group.add(torso);
+
+  for (const side of [-1, 1]) {
+    const arm = buildMonsterArm(side, skinDef.color);
+    arm.position.set(side * 0.34, 1.42, 0);
+    group.add(arm);
+    const leg = buildMonsterLeg(side, skinDef.color);
+    leg.position.set(side * 0.16, 0.42, 0);
+    group.add(leg);
+  }
 
   const head = new THREE.Mesh(new THREE.BoxGeometry(0.38 * headScale, 0.42 * headScale, 0.38 * headScale), bodyMat);
   head.position.y = 1.5 + 0.21 * headScale;
@@ -864,12 +1002,12 @@ function startGame() {
 blocker.addEventListener('click', startGame);
 document.addEventListener('pointerlockchange', () => {
   if (isLocked()) blocker.style.display = 'none';
-  else if (gameStarted && !controlsLocked && shopModal.hidden && mapConsoleModal.hidden && editorScreenEl.hidden) blocker.style.display = 'flex';
+  else if (gameStarted && !controlsLocked && shopModal.hidden && mapConsoleModal.hidden) blocker.style.display = 'flex';
 });
 
 function isPlayingNow() {
   return gameStarted && !controlsLocked && blocker.style.display === 'none'
-    && shopModal.hidden && mapConsoleModal.hidden && editorScreenEl.hidden;
+    && shopModal.hidden && mapConsoleModal.hidden;
 }
 
 document.addEventListener('keydown', (e) => {
@@ -979,6 +1117,7 @@ function buildLobby() {
     barrel.position.set(x, 0.7, z);
     barrel.castShadow = true; barrel.receiveShadow = true;
     lobbyGroup.add(barrel);
+    lobbyColliders.push({ minX: x - 0.9, maxX: x + 0.9, minZ: z - 0.9, maxZ: z + 0.9 });
   }
 
   // Overhead lights.
@@ -994,6 +1133,7 @@ function buildLobby() {
   kiosk.castShadow = true; kiosk.receiveShadow = true;
   lobbyGroup.add(kiosk);
   interactables.push({ position: kiosk.position.clone(), radius: 3.2, hint: 'Press E to open the Shop', onInteract: openShopModal });
+  lobbyColliders.push({ minX: kiosk.position.x - 1, maxX: kiosk.position.x + 1, minZ: kiosk.position.z - 1, maxZ: kiosk.position.z + 1 });
 
   // Map Console kiosk.
   const mapKiosk = new THREE.Mesh(new THREE.BoxGeometry(2, 2.2, 2), new THREE.MeshStandardMaterial({ color: 0x3c6ec8, roughness: 0.5, metalness: 0.4 }));
@@ -1001,13 +1141,7 @@ function buildLobby() {
   mapKiosk.castShadow = true; mapKiosk.receiveShadow = true;
   lobbyGroup.add(mapKiosk);
   interactables.push({ position: mapKiosk.position.clone(), radius: 3.2, hint: 'Press E to open the Map Console', onInteract: openMapConsole });
-
-  // Editor Console kiosk.
-  const editorKiosk = new THREE.Mesh(new THREE.BoxGeometry(2, 2.2, 2), new THREE.MeshStandardMaterial({ color: 0x8a6a2a, roughness: 0.5, metalness: 0.4 }));
-  editorKiosk.position.set(-LOBBY_SIZE.x / 2 + 3, 1.1, 6);
-  editorKiosk.castShadow = true; editorKiosk.receiveShadow = true;
-  lobbyGroup.add(editorKiosk);
-  interactables.push({ position: editorKiosk.position.clone(), radius: 3.2, hint: 'Press E to open the Map Editor', onInteract: () => openMapEditor(null) });
+  lobbyColliders.push({ minX: mapKiosk.position.x - 1, maxX: mapKiosk.position.x + 1, minZ: mapKiosk.position.z - 1, maxZ: mapKiosk.position.z + 1 });
 
   // One physical door per saved map, spaced along the east wall (spacing
   // shrinks automatically so any number of maps stays inside the wall).
