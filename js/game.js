@@ -664,16 +664,26 @@ let rubberGloveTex = null; // generated once, shared (via .map) by both hand mat
 // is the one the player's hazmat skin now tints, via g.userData.accentMat
 // -- the reference photo's gloves are plain dark tactical rubber, so the
 // glove itself no longer takes the whole-hand skin paint job applyView
-// ModelSkin used to give it) + a palm block + three finger nubs.
+// ModelSkin used to give it) + a rounded palm + four individually jointed
+// fingers and a splayed thumb. Direct report: "improve the graphics of
+// the first-person hands... so they're not so blocky" -- the old palm
+// was a single flat BoxGeometry slab with three identical box "finger
+// nubs" bolted on, which reads as blocky from any angle since every
+// surface is an axis-aligned rectangle. CapsuleGeometry (rounded ends,
+// no flat caps) replaces every one of those boxes here: a flattened
+// sphere for the palm, and two capsule segments per finger (a base
+// segment plus a slightly curled tip segment, the same fan-of-bones
+// idea buildClawHand already uses for the monster's hand, just
+// shorter/thicker/rounder instead of long tapered claws).
 function buildGloveGroup(sideSign) {
   if (!rubberGloveTex) rubberGloveTex = makeRubberGloveTexture();
   const g = new THREE.Group();
   const gloveMat = new THREE.MeshStandardMaterial({ map: rubberGloveTex, color: 0x1c1b18, roughness: 0.55, metalness: 0.05 });
   const cuffMat = new THREE.MeshStandardMaterial({ color: 0x242420, roughness: 0.6 });
 
-  const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.095, 0.5, 10), gloveMat);
+  const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.082, 0.36, 4, 10), gloveMat);
   forearm.rotation.x = Math.PI / 2.3;
-  forearm.position.set(0, -0.06, 0.2);
+  forearm.position.set(0, -0.06, 0.22);
   g.add(forearm);
 
   const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.1, 0.09, 10), cuffMat);
@@ -681,16 +691,43 @@ function buildGloveGroup(sideSign) {
   cuff.position.set(0, -0.12, 0.38);
   g.add(cuff);
 
-  const palm = new THREE.Mesh(new THREE.BoxGeometry(0.17, 0.09, 0.2), gloveMat);
-  palm.position.set(0, 0, -0.06);
+  const palm = new THREE.Mesh(new THREE.SphereGeometry(0.1, 12, 8), gloveMat);
+  palm.scale.set(1.05, 0.48, 1.25);
+  palm.position.set(0, -0.005, -0.1);
   g.add(palm);
 
-  for (let i = -1; i <= 1; i++) {
-    const finger = new THREE.Mesh(new THREE.BoxGeometry(0.045, 0.05, 0.17), gloveMat);
-    finger.position.set(i * 0.055 * sideSign, 0.01, -0.23);
-    finger.rotation.x = -0.12;
+  const fingerDefs = [
+    { x: -0.075, len1: 0.085, len2: 0.055 },
+    { x: -0.025, len1: 0.1, len2: 0.065 },
+    { x: 0.025, len1: 0.1, len2: 0.065 },
+    { x: 0.075, len1: 0.08, len2: 0.05 },
+  ];
+  for (const fd of fingerDefs) {
+    const finger = new THREE.Group();
+    finger.position.set(fd.x * sideSign, 0.005, -0.21);
+    finger.rotation.x = -0.2;
+    const base = new THREE.Mesh(new THREE.CapsuleGeometry(0.019, fd.len1, 3, 6), gloveMat);
+    base.position.y = -fd.len1 / 2;
+    finger.add(base);
+    const tip = new THREE.Group();
+    tip.position.y = -fd.len1;
+    tip.rotation.x = -0.3; // a slight curl, like a relaxed hand rather than a flat paddle
+    const tipMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.016, fd.len2, 3, 6), gloveMat);
+    tipMesh.position.y = -fd.len2 / 2;
+    tip.add(tipMesh);
+    finger.add(tip);
     g.add(finger);
   }
+
+  const thumbLen = 0.095;
+  const thumb = new THREE.Group();
+  thumb.position.set(-0.1 * sideSign, -0.04, -0.13);
+  thumb.rotation.z = 1.25 * sideSign;
+  thumb.rotation.x = -0.15;
+  const thumbMesh = new THREE.Mesh(new THREE.CapsuleGeometry(0.021, thumbLen, 3, 6), gloveMat);
+  thumbMesh.position.y = -thumbLen / 2;
+  thumb.add(thumbMesh);
+  g.add(thumb);
 
   g.userData.gloveMat = gloveMat;
   g.userData.accentMat = cuffMat;
