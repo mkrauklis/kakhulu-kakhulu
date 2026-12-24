@@ -32,7 +32,11 @@ camera.position.set(0, EYE_H, 2);
 camera.rotation.order = 'YXZ';
 scene.add(camera); // so attached view-model hands (camera.add(...)) actually render
 
-const renderer = new THREE.WebGLRenderer({ antialias: true });
+// powerPreference hints Chrome/Edge/Firefox to pick the discrete GPU on a
+// hybrid-graphics (Optimus) laptop instead of defaulting to the weaker
+// integrated one -- without this the browser often defaults to whichever
+// GPU is set as its own power-saving choice.
+const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
 renderer.shadowMap.enabled = true;
 renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -486,13 +490,15 @@ document.getElementById('map-console-close').addEventListener('click', closeMapC
 
 let viewModelGroup;
 let rubberGloveTex = null; // generated once, shared (via .map) by both hand materials
-// A thick rubber hazmat glove: forearm + a darker folded-over cuff band +
-// a palm block + three finger nubs, all sharing one glove material so
-// applyViewModelSkin can recolor the whole hand with a single setHex.
+// A thick rubber hazmat glove: forearm + a folded-over cuff band (this
+// is the one the player's hazmat skin now tints, via g.userData.accentMat
+// -- the reference photo's gloves are plain dark tactical rubber, so the
+// glove itself no longer takes the whole-hand skin paint job applyView
+// ModelSkin used to give it) + a palm block + three finger nubs.
 function buildGloveGroup(sideSign) {
   if (!rubberGloveTex) rubberGloveTex = makeRubberGloveTexture();
   const g = new THREE.Group();
-  const gloveMat = new THREE.MeshStandardMaterial({ map: rubberGloveTex, color: 0xebc828, roughness: 0.55, metalness: 0.05 });
+  const gloveMat = new THREE.MeshStandardMaterial({ map: rubberGloveTex, color: 0x1c1b18, roughness: 0.55, metalness: 0.05 });
   const cuffMat = new THREE.MeshStandardMaterial({ color: 0x242420, roughness: 0.6 });
 
   const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.095, 0.5, 10), gloveMat);
@@ -517,6 +523,7 @@ function buildGloveGroup(sideSign) {
   }
 
   g.userData.gloveMat = gloveMat;
+  g.userData.accentMat = cuffMat;
   return g;
 }
 // A clawed monster hand: a palm block, four long tapered finger bones
@@ -622,8 +629,8 @@ function applyViewModelSkin() {
     viewModelGroup.userData.rightClaw.userData.skinMat.color.setHex(def.color);
   } else {
     const def = HAZMAT_BY_ID[save.equippedHazmatSkin] || HAZMAT_SKINS[0];
-    viewModelGroup.userData.leftGlove.userData.gloveMat.color.setHex(def.color);
-    viewModelGroup.userData.rightGlove.userData.gloveMat.color.setHex(def.color);
+    viewModelGroup.userData.leftGlove.userData.accentMat.color.setHex(def.color);
+    viewModelGroup.userData.rightGlove.userData.accentMat.color.setHex(def.color);
   }
 }
 
@@ -737,18 +744,129 @@ function buildMonsterMesh(skinDef) {
   return enableShadows(group);
 }
 
-function buildHazmatBotMesh() {
+// A simple two-segment arm (shoulder -> elbow -> wrist) ending in a
+// blocky gloved hand, self-contained (its own small glove/cuff group,
+// not a reuse of the first-person buildGloveGroup -- that one's sized
+// and positioned for a camera-relative view-model, not a shoulder-
+// mounted third-person rig).
+function buildHazmatArm(sideSign, suitMat, gloveMat) {
+  const g = new THREE.Group();
+  const upperLen = 0.32, foreLen = 0.3;
+
+  const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.085, upperLen, 8), suitMat);
+  upper.position.y = -upperLen / 2;
+  upper.rotation.z = 0.08 * sideSign;
+  g.add(upper);
+
+  const elbow = new THREE.Group();
+  elbow.position.set(0.03 * sideSign, -upperLen, 0);
+  g.add(elbow);
+
+  const fore = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, foreLen, 8), suitMat);
+  fore.position.y = -foreLen / 2;
+  elbow.add(fore);
+
+  const hand = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.16, 0.08), gloveMat);
+  hand.position.y = -foreLen - 0.06;
+  elbow.add(hand);
+
+  return g;
+}
+// Direct report, with a reference photo: a black tactical operator in a
+// full-face gas mask (chin-mounted filter canister, dark goggle lenses),
+// a plate-carrier vest with chest pouches, and dark tactical gloves --
+// the previous version of this mesh was a plain bright-yellow box torso
+// with a sphere head and a flat visor rectangle, no limbs at all (so it
+// never read as "a guy," just a floating painted block). Rebuilt as a
+// full standing figure in that same tactical silhouette: legs (reusing
+// buildMonsterLeg's own simple upper/knee/lower/foot pattern), full arms
+// ending in gloved hands, a plate-carrier torso with raised pouch
+// blocks, and a gas-mask head (domed hood + goggle lenses + a forward
+// filter canister) instead of a bare sphere-with-visor.
+//
+// The suit itself is now predominantly dark/tactical (matching the
+// reference) rather than skin-colored all over, but the hazmat-skin
+// rarity system (HAZMAT_SKINS, rolled via the gacha) still needs to
+// visibly matter -- `accentColor` (defaults to the base "Usual Hazmat"
+// gold so an unskinned call still looks intentional) tints a chest
+// plate on the vest and the mask's lens glow instead of repainting the
+// whole suit, so every skin still reads as "the same tactical gear,
+// this rarity's own accent color" rather than contradicting the
+// reference photo for all but one skin.
+function buildHazmatBotMesh(accentColor) {
+  const accent = accentColor !== undefined ? accentColor : 0xebc828;
   const group = new THREE.Group();
-  const suitMat = new THREE.MeshStandardMaterial({ color: 0xebc828, roughness: 0.75 });
+  const suitMat = new THREE.MeshStandardMaterial({ color: 0x23231f, roughness: 0.8 });
+  const vestMat = new THREE.MeshStandardMaterial({ color: 0x171714, roughness: 0.75 });
+  const gloveMat = new THREE.MeshStandardMaterial({ color: 0x15130f, roughness: 0.6 });
+  const maskMat = new THREE.MeshStandardMaterial({ color: 0x19191c, roughness: 0.5, metalness: 0.15 });
+  const canisterMat = new THREE.MeshStandardMaterial({ color: 0x2c2c2e, roughness: 0.45, metalness: 0.4 });
+  const lensMat = new THREE.MeshStandardMaterial({ color: 0x0c1410, roughness: 0.25, metalness: 0.2, emissive: accent, emissiveIntensity: 0.12 });
+  const accentMat = new THREE.MeshStandardMaterial({ color: accent, roughness: 0.55 });
+
+  for (const side of [-1, 1]) {
+    const leg = buildMonsterLeg(side, 0x1b1b18);
+    leg.position.set(side * 0.16, 0.42, 0);
+    group.add(leg);
+  }
+
+  // Plate-carrier torso: the base suit box, a slightly narrower/forward
+  // vest plate over it, and 3 raised pouch blocks across the chest --
+  // the "tactical vest with pouches" read from the reference.
   const torso = new THREE.Mesh(new THREE.BoxGeometry(0.55, 1.05, 0.35), suitMat);
   torso.position.y = 0.95;
   group.add(torso);
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 10), suitMat);
-  head.position.y = 1.58;
+
+  const vestPlate = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.62, 0.1), vestMat);
+  vestPlate.position.set(0, 1.05, -0.21);
+  group.add(vestPlate);
+
+  const chestAccent = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.03), accentMat);
+  chestAccent.position.set(0, 1.22, -0.265);
+  group.add(chestAccent);
+
+  const pouchPositions = [-0.16, 0, 0.16];
+  for (const px of pouchPositions) {
+    const pouch = new THREE.Mesh(new THREE.BoxGeometry(0.13, 0.17, 0.1), vestMat);
+    pouch.position.set(px, 0.85, -0.225);
+    group.add(pouch);
+  }
+
+  for (const side of [-1, 1]) {
+    const arm = buildHazmatArm(side, suitMat, gloveMat);
+    arm.position.set(side * 0.33, 1.4, 0);
+    group.add(arm);
+  }
+
+  // Gas-mask head: a domed hood (not a bare sphere), two goggle lenses,
+  // and a forward-chin filter canister -- the reference photo's own
+  // 3 most readable features.
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.23, 12, 10), maskMat);
+  head.scale.set(1, 1.05, 1.08);
+  head.position.y = 1.6;
   group.add(head);
-  const visor = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.15, 0.08), new THREE.MeshStandardMaterial({ color: 0x15151a, transparent: true, opacity: 0.85 }));
-  visor.position.set(0, 1.56, -0.19);
-  group.add(visor);
+
+  for (const side of [-1, 1]) {
+    const lens = new THREE.Mesh(new THREE.SphereGeometry(0.075, 8, 8), lensMat);
+    lens.scale.set(1, 1, 0.5);
+    lens.position.set(side * 0.1, 1.61, -0.18);
+    group.add(lens);
+  }
+
+  const canister = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.065, 0.22, 10), canisterMat);
+  canister.rotation.x = Math.PI / 2.4;
+  canister.position.set(0, 1.47, -0.22);
+  group.add(canister);
+  const canisterRing = new THREE.Mesh(new THREE.TorusGeometry(0.058, 0.012, 6, 12), canisterMat);
+  canisterRing.rotation.y = Math.PI / 2;
+  canisterRing.position.set(0, 1.47, -0.33);
+  group.add(canisterRing);
+
+  const hoodRim = new THREE.Mesh(new THREE.TorusGeometry(0.235, 0.025, 6, 16), vestMat);
+  hoodRim.rotation.x = Math.PI / 2;
+  hoodRim.position.y = 1.47;
+  group.add(hoodRim);
+
   return enableShadows(group);
 }
 
