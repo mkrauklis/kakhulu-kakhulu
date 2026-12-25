@@ -795,7 +795,7 @@ document.getElementById('lobby-size-plus').addEventListener('click', () => {
 
 function refreshMapConsoleList() {
   mapConsoleList.innerHTML = '';
-  const maps = K.listMaps(window.localStorage);
+  const maps = listPlayableMaps();
   if (maps.length === 0) {
     const note = document.createElement('div');
     note.className = 'map-empty-note';
@@ -1919,6 +1919,15 @@ function ensureSewerMap() {
   }
 }
 
+// Maps hidden from play/voting "for now" (direct request) -- the map data
+// itself is untouched (ensureSewerMap keeps regenerating it, and it still
+// exists in storage), it's just excluded everywhere a player could pick or
+// vote for a map to play. Remove a name from this set to bring it back.
+const HIDDEN_MAP_NAMES = new Set(['Sewer']);
+function listPlayableMaps() {
+  return K.listMaps(window.localStorage).filter((m) => !HIDDEN_MAP_NAMES.has(m.name));
+}
+
 // Sewer's partial flood fill -- direct request: "about 1/4 filled with
 // water". A flat, semi-transparent plane at a fixed fraction of the
 // facility's own wall height, so it scales with WALL_HEIGHT automatically
@@ -2370,7 +2379,7 @@ function buildLobby() {
 
   // One physical door per saved map, spaced along the east wall (spacing
   // shrinks automatically so any number of maps stays inside the wall).
-  const maps = K.listMaps(window.localStorage);
+  const maps = listPlayableMaps();
   if (maps.length > 0) {
     const spacing = Math.min(3.4, (LOBBY_SIZE.z - 2) / maps.length);
     const startZ = -((maps.length - 1) * spacing) / 2;
@@ -3473,7 +3482,7 @@ function startLobbyWaitPeriod() {
   lobbyCooldownUntil = Date.now() + LOBBY_COOLDOWN_MS;
   voteFinalized = false;
   playerVoteId = null;
-  const maps = K.listMaps(window.localStorage);
+  const maps = listPlayableMaps();
   voteBotPicks = [];
   if (maps.length > 1) {
     const voterCount = Math.max(0, K.survivorBotCount(save.lobbySize, true));
@@ -3493,7 +3502,7 @@ function castMapVote(mapId) {
 function finalizeLobbyVote() {
   voteFinalized = true;
   if (afkMode) { startLobbyWaitPeriod(); return; } // never actually enter a round while AFK
-  const maps = K.listMaps(window.localStorage);
+  const maps = listPlayableMaps();
   if (maps.length === 0) return; // nothing saved to play (shouldn't happen -- ensureStarterMap guarantees one)
   let winner = maps[0], bestCount = -1, tied = [];
   for (const m of maps) {
