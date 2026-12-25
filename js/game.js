@@ -467,6 +467,100 @@ function makeHazardStripeTexture() {
   return tex;
 }
 
+// Winter Rooms: "yellow striped wall paper" -- direct request. Vertical
+// mustard/gold bands on a paler gold ground (stripes run top-to-bottom,
+// same as a real roll of wallpaper), with a thin darker pinstripe at each
+// band edge and light grime speckling so it doesn't read as a flat,
+// perfectly clean color swap of the hazard-stripe texture above.
+function makeStripedWallpaperTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size; canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#d9b84a';
+  ctx.fillRect(0, 0, size, size);
+  const stripeW = size / 8;
+  ctx.fillStyle = '#b88f22';
+  for (let x = 0; x < size; x += stripeW * 2) {
+    ctx.fillRect(x, 0, stripeW, size);
+  }
+  ctx.fillStyle = 'rgba(70,50,8,0.35)';
+  for (let x = 0; x <= size; x += stripeW) {
+    ctx.fillRect(x - 1, 0, 2, size);
+  }
+  for (let i = 0; i < 1200; i++) {
+    const x = Math.random() * size, y = Math.random() * size;
+    const dark = Math.random() < 0.6;
+    ctx.fillStyle = dark ? `rgba(40,30,5,${0.04 + Math.random() * 0.1})` : `rgba(255,250,220,${0.03 + Math.random() * 0.08})`;
+    ctx.fillRect(x, y, 1, 1 + Math.random() * 2);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+// Winter Rooms: "damp yellow carpeted floors" -- direct request. A worn
+// mustard-yellow fiber base (dense speckling for the fiber grain, same
+// technique as makeMottledTexture above) plus a handful of soft, larger
+// radial-gradient blotches for the "damp" staining -- darker and slightly
+// desaturated/greenish rather than another fiber color, so it reads as a
+// water stain rather than just a pattern in the carpet itself.
+function makeDampCarpetTexture() {
+  const size = 384;
+  const canvas = document.createElement('canvas');
+  canvas.width = size; canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#9c8420';
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 4500; i++) {
+    const x = Math.random() * size, y = Math.random() * size;
+    const dark = Math.random() < 0.5;
+    ctx.fillStyle = dark ? `rgba(30,24,4,${0.05 + Math.random() * 0.12})` : `rgba(210,185,90,${0.04 + Math.random() * 0.1})`;
+    ctx.fillRect(x, y, 1, 1);
+  }
+  for (let i = 0; i < 10; i++) {
+    const x = Math.random() * size, y = Math.random() * size;
+    const r = 30 + Math.random() * 70;
+    const grad = ctx.createRadialGradient(x, y, 0, x, y, r);
+    grad.addColorStop(0, 'rgba(40,45,20,0.35)');
+    grad.addColorStop(1, 'rgba(40,45,20,0)');
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+// Winter Rooms: "the ceiling will be like those styrofoam tiles in most
+// stores" -- direct request. An off-white pitted-foam base (dense tiny
+// speckling) with a drawn border around each texture repeat, which --
+// since the material's own .repeat is set to the tile count across the
+// ceiling, same convention as every other per-map ceiling material in
+// buildFacility -- reproduces the grid of individual acoustic tiles
+// rather than one seamless surface.
+function makeStyrofoamCeilingTexture() {
+  const size = 256;
+  const canvas = document.createElement('canvas');
+  canvas.width = size; canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#e8e4d4';
+  ctx.fillRect(0, 0, size, size);
+  for (let i = 0; i < 3000; i++) {
+    const x = Math.random() * size, y = Math.random() * size;
+    ctx.fillStyle = `rgba(0,0,0,${0.03 + Math.random() * 0.08})`;
+    ctx.fillRect(x, y, 1, 1);
+  }
+  ctx.strokeStyle = 'rgba(60,55,40,0.5)';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(1.5, 1.5, size - 3, size - 3);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
 // A worn-rubber glove look -- fine grain, diagonal wrinkle/fold creases,
 // and a few soft wet-highlight blobs -- so the first-person gloves read
 // as textured rubber instead of a flat-shaded color, matching this
@@ -1543,6 +1637,189 @@ function buildMinecart() {
   return enableShadows(group);
 }
 
+/* ================= Winter Rooms Christmas decor ================= */
+// Winter Rooms' own floor props -- a Christmas tree, nutcracker, couch,
+// and wrapped present, each a small primitive assembly in the same style
+// as buildMinecart/buildStyledCrate above (a handful of boxes/cylinders/
+// spheres on shared materials, not merged -- there are only ever a few
+// dozen of these on a 10x10 map, nowhere near the hundred-plus-instance
+// scale that makes merging worthwhile elsewhere in this file).
+const treeTrunkMat = new THREE.MeshStandardMaterial({ color: 0x4a2f1b, roughness: 0.9 });
+const treeFoliageMat = new THREE.MeshStandardMaterial({ color: 0x1f5c33, roughness: 0.85 });
+const treeStarMat = new THREE.MeshStandardMaterial({ color: 0xffd700, emissive: 0xffd700, emissiveIntensity: 0.6, roughness: 0.3, metalness: 0.4 });
+const treeOrnamentMats = [0xc81e2c, 0xffd700, 0x4da6ff].map(
+  (color) => new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.5, roughness: 0.3 })
+);
+function buildChristmasTree() {
+  const group = new THREE.Group();
+  const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.16, 0.5, 8), treeTrunkMat);
+  trunk.position.y = 0.25;
+  group.add(trunk);
+  const tiers = [
+    { r: 0.9, h: 1.1, y: 0.9 },
+    { r: 0.68, h: 0.95, y: 1.65 },
+    { r: 0.45, h: 0.8, y: 2.3 },
+  ];
+  for (const t of tiers) {
+    const cone = new THREE.Mesh(new THREE.ConeGeometry(t.r, t.h, 10), treeFoliageMat);
+    cone.position.y = t.y;
+    group.add(cone);
+  }
+  const star = new THREE.Mesh(new THREE.ConeGeometry(0.1, 0.22, 5), treeStarMat);
+  star.position.y = 2.85;
+  group.add(star);
+  for (let i = 0; i < 8; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const tier = tiers[Math.floor(Math.random() * tiers.length)];
+    const r = tier.r * 0.75;
+    const orb = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), treeOrnamentMats[i % treeOrnamentMats.length]);
+    orb.position.set(Math.cos(angle) * r, tier.y, Math.sin(angle) * r);
+    group.add(orb);
+  }
+  return enableShadows(group);
+}
+
+const nutBaseMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.6 });
+const nutCoatMat = new THREE.MeshStandardMaterial({ color: 0xa3182a, roughness: 0.55 });
+const nutTrimMat = new THREE.MeshStandardMaterial({ color: 0xf4f0e6, roughness: 0.6 });
+const nutSkinMat = new THREE.MeshStandardMaterial({ color: 0xe8c39e, roughness: 0.7 });
+const nutHatMat = new THREE.MeshStandardMaterial({ color: 0x151515, roughness: 0.5 });
+const nutGoldMat = new THREE.MeshStandardMaterial({ color: 0xd4af37, roughness: 0.4, metalness: 0.6 });
+function buildNutcracker() {
+  const group = new THREE.Group();
+  const base = new THREE.Mesh(new THREE.CylinderGeometry(0.26, 0.3, 0.12, 10), nutBaseMat);
+  base.position.y = 0.06;
+  group.add(base);
+  const legs = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.5, 0.3), nutBaseMat);
+  legs.position.y = 0.37;
+  group.add(legs);
+  const belt = new THREE.Mesh(new THREE.BoxGeometry(0.46, 0.08, 0.34), nutGoldMat);
+  belt.position.y = 0.68;
+  group.add(belt);
+  const body = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.6, 0.32), nutCoatMat);
+  body.position.y = 0.92;
+  group.add(body);
+  for (let i = 0; i < 3; i++) {
+    const button = new THREE.Mesh(new THREE.SphereGeometry(0.03, 6, 5), nutGoldMat);
+    button.position.set(0, 0.78 + i * 0.12, 0.17);
+    group.add(button);
+  }
+  const head = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.3, 0.3), nutSkinMat);
+  head.position.y = 1.37;
+  group.add(head);
+  const mustache = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.08, 0.1), nutTrimMat);
+  mustache.position.set(0, 1.3, 0.17);
+  group.add(mustache);
+  const hatBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.06, 10), nutTrimMat);
+  hatBrim.position.y = 1.53;
+  group.add(hatBrim);
+  const hat = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.17, 0.4, 10), nutHatMat);
+  hat.position.y = 1.72;
+  group.add(hat);
+  const hatTop = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), nutTrimMat);
+  hatTop.position.y = 1.93;
+  group.add(hatTop);
+  return enableShadows(group);
+}
+
+const couchFabricMat = new THREE.MeshStandardMaterial({ color: 0x6b2030, roughness: 0.85 });
+const couchLegMat = new THREE.MeshStandardMaterial({ color: 0x2a1c10, roughness: 0.6 });
+function buildCouch() {
+  const group = new THREE.Group();
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.4, 0.8), couchFabricMat);
+  seat.position.y = 0.4;
+  group.add(seat);
+  const back = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.6, 0.2), couchFabricMat);
+  back.position.set(0, 0.75, -0.3);
+  group.add(back);
+  for (const sx of [-0.8, 0.8]) {
+    const arm = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.5, 0.8), couchFabricMat);
+    arm.position.set(sx, 0.5, 0);
+    group.add(arm);
+  }
+  for (const sx of [-0.8, 0.8]) {
+    for (const sz of [-0.3, 0.3]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.2, 0.08), couchLegMat);
+      leg.position.set(sx, 0.1, sz);
+      group.add(leg);
+    }
+  }
+  return enableShadows(group);
+}
+
+// A present's wrap/ribbon color is one of 3 fixed pairs (not an
+// independently-random wrap + ribbon combo) so it always reads as a
+// deliberate gift-wrap scheme rather than a random clash.
+const presentWrapMats = [0xb3242b, 0x1f5c33, 0xd4af37].map((color) => new THREE.MeshStandardMaterial({ color, roughness: 0.6 }));
+const presentRibbonMats = [0xf4e8c8, 0xf4e8c8, 0xb3242b].map((color) => new THREE.MeshStandardMaterial({ color, roughness: 0.4, metalness: 0.2 }));
+function buildPresent(size) {
+  const idx = Math.floor(Math.random() * presentWrapMats.length);
+  const wrapMat = presentWrapMats[idx], ribbonMat = presentRibbonMats[idx];
+  const group = new THREE.Group();
+  const box = new THREE.Mesh(new THREE.BoxGeometry(size, size, size), wrapMat);
+  box.position.y = size / 2;
+  group.add(box);
+  const ribbonA = new THREE.Mesh(new THREE.BoxGeometry(size * 1.02, size * 1.02, size * 0.14), ribbonMat);
+  ribbonA.position.y = size / 2;
+  group.add(ribbonA);
+  const ribbonB = new THREE.Mesh(new THREE.BoxGeometry(size * 0.14, size * 1.02, size * 1.02), ribbonMat);
+  ribbonB.position.y = size / 2;
+  group.add(ribbonB);
+  const bow = new THREE.Mesh(new THREE.SphereGeometry(size * 0.14, 8, 6), ribbonMat);
+  bow.position.y = size + size * 0.05;
+  group.add(bow);
+  return enableShadows(group);
+}
+
+// Winter Rooms: "christmas lights... all over the place" -- direct
+// request. A swag (a sagging QuadraticBezierCurve3, same droop technique
+// as buildHangingVines' vines) strung near the ceiling in a random subset
+// of cells, either along X or along Z, with small emissive "bulb" spheres
+// spaced along it. The wire is one merged mesh; bulbs are merged per
+// color (not per cell) since there are only 4 bulb colors total -- same
+// "cap the draw-call count, not the instance count" approach as the dome
+// ceiling/vines above.
+const LIGHT_STRAND_CHANCE = 0.45;
+const BULB_COLORS = [0xff3b30, 0x34c759, 0x4da6ff, 0xffd60a];
+function buildChristmasLights() {
+  const wireMat = new THREE.MeshStandardMaterial({ color: 0x1d2b1d, roughness: 0.8 });
+  const wireGeos = [];
+  const bulbGeosByColor = BULB_COLORS.map(() => []);
+  for (let x = 0; x < GRID_W; x++) {
+    for (let y = 0; y < GRID_H; y++) {
+      if (Math.random() > LIGHT_STRAND_CHANCE) continue;
+      const c = cellCenter(x, y);
+      const horizontal = Math.random() < 0.5;
+      const half = CELL_SIZE * 0.42;
+      const sag = 0.35 + Math.random() * 0.35;
+      const jitter = (Math.random() - 0.5) * 1.5;
+      const start = horizontal
+        ? new THREE.Vector3(c.x - half, WALL_HEIGHT - 0.15, c.z + jitter)
+        : new THREE.Vector3(c.x + jitter, WALL_HEIGHT - 0.15, c.z - half);
+      const end = horizontal
+        ? new THREE.Vector3(c.x + half, WALL_HEIGHT - 0.15, c.z + jitter)
+        : new THREE.Vector3(c.x + jitter, WALL_HEIGHT - 0.15, c.z + half);
+      const mid = start.clone().add(end).multiplyScalar(0.5);
+      mid.y -= sag;
+      const curve = new THREE.QuadraticBezierCurve3(start, mid, end);
+      wireGeos.push(new THREE.TubeGeometry(curve, 10, 0.012, 5, false));
+      const bulbCount = 5 + Math.floor(Math.random() * 3);
+      const colorOffset = Math.floor(Math.random() * BULB_COLORS.length);
+      curve.getPoints(bulbCount - 1).forEach((p, i) => {
+        const g = new THREE.SphereGeometry(0.07, 8, 6);
+        g.translate(p.x, p.y, p.z);
+        bulbGeosByColor[(i + colorOffset) % BULB_COLORS.length].push(g);
+      });
+    }
+  }
+  if (wireGeos.length > 0) facilityGroup.add(new THREE.Mesh(mergeBufferGeometries(wireGeos), wireMat));
+  BULB_COLORS.forEach((color, i) => {
+    if (bulbGeosByColor[i].length === 0) return;
+    const mat = new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 1.4, roughness: 0.4 });
+    facilityGroup.add(new THREE.Mesh(mergeBufferGeometries(bulbGeosByColor[i]), mat));
+  });
+}
+
 /* ================= real-time wall mirror (lobby) ================= */
 // Hand-rolled planar reflection (same technique as three.js's Reflector
 // example, not available here since that's an ES-module example file and
@@ -1916,6 +2193,23 @@ function ensureSewerMap() {
     K.randomizeMaze(sewer, Math.random, BUILTIN_MAP_DOOR_CHANCE);
     if (existing) sewer.id = existing.id;
     K.saveMap(window.localStorage, sewer);
+  }
+}
+// A fourth built-in map -- "a map that has no doors" (direct request).
+// Reuses the exact same randomizeMaze generator as every other built-in
+// map, just with doorChance 0 -- every edge the maze would otherwise have
+// made a door comes out 'open' (permanently passable) instead, so it's
+// still a proper maze of separate rooms/corridors, never a single
+// wall-less open floor. buildFacility()'s own isWinterRooms branch (see
+// its comments) supplies the actual look: damp yellow carpet, yellow
+// striped wallpaper, a styrofoam-tile ceiling, and Christmas decor.
+function ensureWinterRoomsMap() {
+  const existing = K.listMaps(window.localStorage).find((m) => m.name === 'Winter Rooms');
+  if (!existing || existing.width !== BUILTIN_MAP_SIZE || existing.height !== BUILTIN_MAP_SIZE) {
+    const winter = K.createEmptyMap(BUILTIN_MAP_SIZE, BUILTIN_MAP_SIZE, 'Winter Rooms');
+    K.randomizeMaze(winter, Math.random, 0);
+    if (existing) winter.id = existing.id;
+    K.saveMap(window.localStorage, winter);
   }
 }
 
@@ -2568,8 +2862,15 @@ function buildFacility(mapData) {
   // fog, and a partial water fill with sloshing footsteps and movement
   // ripples (see the isSewer water-plane block further down).
   const isSewer = mapData.name === 'Sewer';
+  // Winter Rooms: a fourth map (see ensureWinterRoomsMap) that reuses the
+  // same facility builder but swaps in damp yellow carpet, yellow striped
+  // wallpaper, a styrofoam-tile ceiling, Christmas decor scattered through
+  // its rooms, and no doors at all -- every maze opening came out of
+  // randomizeMaze as 'open' rather than 'door' (see ensureWinterRoomsMap).
+  const isWinterRooms = mapData.name === 'Winter Rooms';
   scene.fog = isMines ? new THREE.Fog(0x030303, 5, 32)
     : isSewer ? new THREE.Fog(0x0a1410, 6, 40)
+    : isWinterRooms ? new THREE.Fog(0x1a140c, 8, 50)
     : new THREE.Fog(0x08090c, 10, 65);
 
   GRID_W = mapData.width;
@@ -2587,6 +2888,12 @@ function buildFacility(mapData) {
     ? makePbrMaterial('dirt', (spanX + 4) / 3, (spanZ + 4) / 3, { roughness: 1 })
     : isSewer
     ? makePbrMaterial('concrete_floor_damaged_01', (spanX + 4) / 4, (spanZ + 4) / 4, { roughness: 0.85 })
+    : isWinterRooms
+    ? (() => {
+        const tex = makeDampCarpetTexture();
+        tex.repeat.set((spanX + 4) / 4, (spanZ + 4) / 4);
+        return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 });
+      })()
     : makePbrMaterial('worn_tile_floor', (spanX + 4) / 4, (spanZ + 4) / 4, { roughness: 0.5, metalness: 0.1 });
   const floor = new THREE.Mesh(new THREE.PlaneGeometry(spanX + 4, spanZ + 4), floorMat);
   floor.rotation.x = -Math.PI / 2;
@@ -2598,6 +2905,12 @@ function buildFacility(mapData) {
     ? makePbrMaterial('rock_face', spanX / 4, spanZ / 4, { roughness: 1 })
     : isSewer
     ? makePbrMaterial('concrete_moss', spanX / 4, spanZ / 4, { roughness: 1 })
+    : isWinterRooms
+    ? (() => {
+        const tex = makeStyrofoamCeilingTexture();
+        tex.repeat.set(spanX / 1.2, spanZ / 1.2);
+        return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95 });
+      })()
     : (() => {
         const ceilingTex = makeMottledTexture('#28282c', { speckles: 1800, streaks: 20 });
         ceilingTex.repeat.set(spanX / 5, spanZ / 5);
@@ -2645,6 +2958,7 @@ function buildFacility(mapData) {
     ceiling.rotation.x = Math.PI / 2;
     ceiling.position.set(FACILITY_CENTER.x, WALL_HEIGHT, FACILITY_CENTER.z);
     facilityGroup.add(ceiling);
+    if (isWinterRooms) buildChristmasLights();
   }
 
   if (isSewer) buildSewerWater(spanX, spanZ);
@@ -2656,6 +2970,12 @@ function buildFacility(mapData) {
     ? makePbrMaterial('excavated_soil_wall', CELL_SIZE / 2.2, WALL_HEIGHT / 2.2, { roughness: 1 })
     : isSewer
     ? makePbrMaterial('brick_moss_001', CELL_SIZE / 2.2, WALL_HEIGHT / 2.2, { roughness: 0.9 })
+    : isWinterRooms
+    ? (() => {
+        const tex = makeStripedWallpaperTexture();
+        tex.repeat.set(CELL_SIZE / 2.2, WALL_HEIGHT / 2.2);
+        return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.85 });
+      })()
     : makePbrMaterial('concrete_block_wall', CELL_SIZE / 2.2, WALL_HEIGHT / 2.2, { roughness: 0.95 });
   const baseboardMat = new THREE.MeshStandardMaterial({ color: 0x1c1b19, roughness: 0.4, metalness: 0.2 });
   // Wall segments and baseboards are collected here and merged into just
@@ -2980,6 +3300,42 @@ function buildFacility(mapData) {
           const cartCollider = { minX: ox - 0.7, maxX: ox + 0.7, minZ: oz - 0.55, maxZ: oz + 0.55 };
           facilityColliders.push(cartCollider);
           floorProps.push({ mesh: cart, collider: cartCollider });
+        }
+      } else if (isWinterRooms) {
+        // One of 4 prop types per scattered point, each its own collider
+        // shape -- a couch is rectangular and only ever rotated in 90deg
+        // steps (so its AABB collider stays axis-aligned and accurate);
+        // the rest are roughly square-footprint enough that a free random
+        // rotation doesn't need its own collider math.
+        if (!isSpawnCell && Math.random() < scatterChance) {
+          const ox = cx + (Math.random() - 0.5) * (CELL_SIZE - 3);
+          const oz = cz + (Math.random() - 0.5) * (CELL_SIZE - 3);
+          const roll = Math.random();
+          let prop, half;
+          if (roll < 0.2) {
+            prop = buildChristmasTree();
+            prop.rotation.y = Math.random() * Math.PI * 2;
+            half = { x: 0.95, z: 0.95 };
+          } else if (roll < 0.45) {
+            prop = buildNutcracker();
+            prop.rotation.y = Math.random() * Math.PI * 2;
+            half = { x: 0.3, z: 0.3 };
+          } else if (roll < 0.6) {
+            prop = buildCouch();
+            const quarter = Math.floor(Math.random() * 4);
+            prop.rotation.y = quarter * (Math.PI / 2);
+            half = quarter % 2 === 0 ? { x: 1.1, z: 0.5 } : { x: 0.5, z: 1.1 };
+          } else {
+            prop = buildPresent(0.4 + Math.random() * 0.3);
+            prop.rotation.y = Math.random() * Math.PI * 2;
+            half = { x: 0.3, z: 0.3 };
+          }
+          prop.position.x = ox;
+          prop.position.z = oz;
+          facilityGroup.add(prop);
+          const propCollider = { minX: ox - half.x, maxX: ox + half.x, minZ: oz - half.z, maxZ: oz + half.z };
+          facilityColliders.push(propCollider);
+          floorProps.push({ mesh: prop, collider: propCollider });
         }
       } else if (!isSpawnCell && Math.random() < scatterChance) {
         const size = 0.6 + Math.random() * 0.8;
@@ -3791,6 +4147,7 @@ function animate() {
 ensureStarterMap();
 ensureMinesMap();
 ensureSewerMap();
+ensureWinterRoomsMap();
 buildLobby();
 camera.position.copy(lobbySpawnPoint());
 buildViewModel();
